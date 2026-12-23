@@ -10,3 +10,4 @@ datasets/external/
 *.db
 .ipynb_checkpoints/
 *.tsbuildinfo
+Datasetnames.txt
