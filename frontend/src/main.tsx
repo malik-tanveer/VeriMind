@@ -1,8 +1,9 @@
-﻿import React, { useEffect, useState } from "react";
+﻿import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
-type WS = { id: string; name: string };
-type Ev = {
+
+type Workspace = { id: string; name: string };
+type Evidence = {
   text: string;
   filename?: string;
   source?: string;
@@ -11,230 +12,330 @@ type Ev = {
   sheet?: string;
   relevance?: number;
 };
+
 const API = "http://localhost:8000";
+
+function cite(e: Evidence) {
+  const parts = [
+    e.filename || e.source,
+    e.page != null ? `page ${e.page}` : null,
+    e.sheet ? e.sheet : null,
+    e.row != null ? `row ${e.row}` : null,
+    e.relevance != null ? `${(e.relevance * 100).toFixed(0)}% match` : null,
+  ].filter(Boolean);
+  return parts.join(" · ");
+}
+
+function statusClass(status: string) {
+  const s = status.toUpperCase();
+  if (s.includes("CONFLICT") || s.includes("NOT FOUND")) return "danger";
+  if (s.includes("PARTIALLY") || s.includes("VERIFIED")) return "ok";
+  if (s.includes("REVIEW") || s.includes("WARN")) return "warn";
+  return "muted";
+}
+
+function EvidenceList({ items }: { items: Evidence[] }) {
+  if (!items?.length) return null;
+  return (
+    <>
+      {items.map((e, i) => (
+        <blockquote className="evidence" key={`${e.text.slice(0, 24)}-${i}`}>
+          <p>{e.text}</p>
+          <div className="cite">{cite(e)}</div>
+        </blockquote>
+      ))}
+    </>
+  );
+}
+
 function App() {
-  const [spaces, S] = useState<WS[]>([]),
-    [wid, W] = useState(""),
-    [name, N] = useState("My research"),
-    [q, Q] = useState(""),
-    [claim, C] = useState(""),
-    [answer, A] = useState<any>(),
-    [check, V] = useState<any>(),
-    [busy, B] = useState(false),
-    [error, E] = useState(""),
-    [doc, D] = useState<any>();
+  const [spaces, setSpaces] = useState<Workspace[]>([]);
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [name, setName] = useState("My research");
+  const [question, setQuestion] = useState("");
+  const [claim, setClaim] = useState("");
+  const [answer, setAnswer] = useState<{
+    answer: string;
+    method: string;
+    evidence: Evidence[];
+  } | null>(null);
+  const [check, setCheck] = useState<{
+    status: string;
+    evidence?: Evidence[];
+  } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [doc, setDoc] = useState<{
+    filename: string;
+    evidence_count: number;
+  } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [online, setOnline] = useState(true);
+  const fileRef = useRef<HTMLInputElement>(null);
+
   async function refresh() {
     try {
-      S(await (await fetch(API + "/api/workspaces")).json());
+      const res = await fetch(`${API}/api/workspaces`);
+      setSpaces(await res.json());
+      setOnline(true);
+      setError("");
     } catch {
-      E("Backend is not running at localhost:8000");
+      setOnline(false);
+      setError("Backend is not running at localhost:8000");
     }
   }
+
   useEffect(() => {
     refresh();
   }, []);
+
   async function create() {
-    B(true);
+    setBusy(true);
+    setError("");
     try {
-      let r = await fetch(API + "/api/workspaces", {
+      const res = await fetch(`${API}/api/workspaces`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       });
-      let x = await r.json();
-      if (!r.ok) throw Error(x.detail);
-      W(x.id);
+      const data = await res.json();
+      if (!res.ok) throw Error(data.detail || "Could not create workspace");
+      setWorkspaceId(data.id);
       await refresh();
     } catch (e: any) {
-      E(e.message);
+      setError(String(e.message || e));
     } finally {
-      B(false);
+      setBusy(false);
     }
   }
-  async function upload(f?: File) {
-    if (!f || !wid) return;
-    B(true);
-    E("");
+
+  async function upload(file?: File | null) {
+    if (!file || !workspaceId) return;
+    setBusy(true);
+    setError("");
     try {
-      let d = new FormData();
-      d.append("file", f);
-      let r = await fetch(`${API}/api/workspaces/${wid}/documents`, {
-        method: "POST",
-        body: d,
-      });
-      let x = await r.json();
-      if (!r.ok) throw Error(x.detail);
-      D(x);
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch(
+        `${API}/api/workspaces/${workspaceId}/documents`,
+        { method: "POST", body: form }
+      );
+      const data = await res.json();
+      if (!res.ok) throw Error(data.detail || "Upload failed");
+      setDoc(data);
     } catch (e: any) {
-      E(e.message);
+      setError(String(e.message || e));
     } finally {
-      B(false);
+      setBusy(false);
+      setDragging(false);
+      if (fileRef.current) fileRef.current.value = "";
     }
   }
+
   async function ask() {
-    B(true);
+    setBusy(true);
+    setError("");
     try {
-      let r = await fetch(`${API}/api/workspaces/${wid}/ask`, {
+      const res = await fetch(`${API}/api/workspaces/${workspaceId}/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q, semantic: false }),
+        body: JSON.stringify({ question, semantic: false }),
       });
-      let x = await r.json();
-      if (!r.ok) throw Error(x.detail);
-      A(x);
+      const data = await res.json();
+      if (!res.ok) throw Error(data.detail || "Search failed");
+      setAnswer(data);
     } catch (e: any) {
-      E(e.message);
+      setError(String(e.message || e));
     } finally {
-      B(false);
+      setBusy(false);
     }
   }
+
   async function verify() {
-    B(true);
+    setBusy(true);
+    setError("");
     try {
-      let r = await fetch(`${API}/api/workspaces/${wid}/verify`, {
+      const res = await fetch(`${API}/api/workspaces/${workspaceId}/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ claim }),
       });
-      let x = await r.json();
-      if (!r.ok) throw Error(x.detail);
-      V(x);
+      const data = await res.json();
+      if (!res.ok) throw Error(data.detail || "Verify failed");
+      setCheck(data);
     } catch (e: any) {
-      E(e.message);
+      setError(String(e.message || e));
     } finally {
-      B(false);
+      setBusy(false);
     }
   }
+
+  function onDrop(e: React.DragEvent) {
+    e.preventDefault();
+    if (!workspaceId || busy) return;
+    setDragging(false);
+    upload(e.dataTransfer.files?.[0]);
+  }
+
   return (
-    <main>
-      <aside>
-        <h2>VeriMind</h2>
-        <p>Evidence workspace</p>
-        <nav>
-          Workspaces
-          <br />
-          <br />
-          Document intelligence
-          <br />
-          <br />
-          Verification
-          <br />
-          <br />
-          Analytics
-        </nav>
-      </aside>
-      <section>
-        <header>
-          <small>SMIT FINAL YEAR PROJECT</small>
-          <h1>Evidence before answers.</h1>
-          <p>
-            Upload source files, inspect extracted evidence, and compare claims
-            across sources.
-          </p>
-        </header>
-        <article>
-          <h2>Workspaces</h2>
-          <div className="row">
-            <input
-              value={name}
-              onChange={(e) => N(e.target.value)}
-              aria-label="Workspace name"
-            />
-            <button disabled={busy} onClick={create}>
-              Create workspace
-            </button>
-            <select value={wid} onChange={(e) => W(e.target.value)}>
-              <option value="">Select workspace</option>
-              {spaces.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
+    <div className="app">
+      <header className="brand rise">
+        <div className="brand-mark">
+          <span className="brand-orb" aria-hidden />
+          <div className="meta">
+            <span>SMIT Final Year Project</span>
+            <span className={online ? "live" : undefined}>
+              {online ? "Local API ready" : "API offline"}
+            </span>
           </div>
-        </article>
-        <article>
-          <h2>Upload evidence</h2>
-          <p>PDF, TXT, CSV, XLSX, JPG, PNG · maximum 20 MB</p>
+        </div>
+        <h1>VeriMind</h1>
+        <p className="tagline">
+          Evidence before answers — upload sources, inspect citations, and
+          check claims against what you actually filed.
+        </p>
+      </header>
+
+      <div className="workspace-bar rise rise-d1">
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          aria-label="Workspace name"
+          placeholder="Workspace name"
+        />
+        <button type="button" disabled={busy || !name.trim()} onClick={create}>
+          Create workspace
+        </button>
+        <select
+          value={workspaceId}
+          onChange={(e) => setWorkspaceId(e.target.value)}
+          aria-label="Select workspace"
+        >
+          <option value="">Select workspace</option>
+          {spaces.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <section className={`panel rise rise-d2 ${busy ? "is-busy" : ""}`}>
+        <div className="busy-bar" aria-hidden />
+        <h2>Upload evidence</h2>
+        <p className="hint">PDF, TXT, CSV, XLSX, JPG, PNG · max 20 MB</p>
+        <div
+          className={`file-zone ${dragging ? "is-drag" : ""} ${
+            !workspaceId || busy ? "is-disabled" : ""
+          }`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (workspaceId && !busy) setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={onDrop}
+        >
           <input
-            disabled={!wid || busy}
+            ref={fileRef}
+            disabled={!workspaceId || busy}
             type="file"
             accept=".pdf,.txt,.csv,.xlsx,.png,.jpg,.jpeg"
             onChange={(e) => upload(e.target.files?.[0])}
           />
-          {doc && (
-            <p>
-              Processed {doc.filename}: {doc.evidence_count} evidence records
-            </p>
-          )}
-        </article>
-        <article>
-          <h2>Ask across workspace</h2>
-          <div className="row">
-            <input
-              value={q}
-              onChange={(e) => Q(e.target.value)}
-              placeholder="Ask a question"
-            />
-            <button disabled={!wid || busy || !q} onClick={ask}>
-              Search evidence
-            </button>
+          <strong>
+            {workspaceId
+              ? "Drop a file here or click to browse"
+              : "Create or select a workspace first"}
+          </strong>
+          <span>Extracted text keeps page, row, and sheet references</span>
+        </div>
+        {doc && (
+          <div className="doc-toast">
+            Processed <strong>{doc.filename}</strong> — {doc.evidence_count}{" "}
+            evidence records ready
           </div>
-          {answer && (
-            <>
-              <p>
-                {answer.answer} · {answer.method}
-              </p>
-              {answer.evidence.map((x: Ev, i: number) => (
-                <blockquote key={i}>
-                  {x.text}
-                  <small>
-                    {x.filename || x.source}
-                    {x.page ? ` · page ${x.page}` : ""}
-                    {x.sheet ? ` · ${x.sheet}` : ""}
-                    {x.row ? ` · row ${x.row}` : ""}
-                  </small>
-                </blockquote>
-              ))}
-            </>
-          )}
-        </article>
-        <article>
-          <h2>Verify a claim</h2>
-          <div className="row">
-            <input
-              value={claim}
-              onChange={(e) => C(e.target.value)}
-              placeholder="Claim to check"
-            />
-            <button disabled={!wid || busy || !claim} onClick={verify}>
-              Verify
-            </button>
-          </div>
-          {check && (
-            <>
-              <p className="status">{check.status}</p>
-              {check.evidence?.map((x: Ev, i: number) => (
-                <blockquote key={i}>
-                  {x.text}
-                  <small>
-                    {x.filename || x.source}
-                    {x.page ? ` · page ${x.page}` : ""}
-                    {x.row ? ` · row ${x.row}` : ""}
-                  </small>
-                </blockquote>
-              ))}
-            </>
-          )}
-        </article>
-        {busy && <p>Processing…</p>}
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
         )}
       </section>
-    </main>
+
+      <section className="panel rise rise-d3">
+        <h2>Ask across workspace</h2>
+        <p className="hint">Retrieve cited passages — not generated answers.</p>
+        <div className="row">
+          <input
+            style={{ flex: "1 1 280px" }}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="Ask a question about your sources"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && workspaceId && question && !busy) ask();
+            }}
+          />
+          <button
+            type="button"
+            disabled={!workspaceId || busy || !question.trim()}
+            onClick={ask}
+          >
+            Search evidence
+          </button>
+        </div>
+        {answer && (
+          <>
+            <p className="method-line">
+              {answer.answer} · {answer.method}
+            </p>
+            <EvidenceList items={answer.evidence || []} />
+          </>
+        )}
+      </section>
+
+      <section className="panel rise rise-d4">
+        <h2>Verify a claim</h2>
+        <p className="hint">
+          Lexical overlap + numeric token check against uploaded evidence.
+        </p>
+        <div className="row">
+          <input
+            style={{ flex: "1 1 280px" }}
+            value={claim}
+            onChange={(e) => setClaim(e.target.value)}
+            placeholder="Claim to check"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && workspaceId && claim && !busy) verify();
+            }}
+          />
+          <button
+            type="button"
+            disabled={!workspaceId || busy || !claim.trim()}
+            onClick={verify}
+          >
+            Verify
+          </button>
+        </div>
+        {check && (
+          <>
+            <span className={`status ${statusClass(check.status)}`}>
+              {check.status}
+            </span>
+            <EvidenceList items={check.evidence || []} />
+          </>
+        )}
+      </section>
+
+      <div className="toast-stack" aria-live="polite">
+        {busy && (
+          <div className="toast busy">
+            <span className="spinner" />
+            Processing…
+          </div>
+        )}
+        {error && (
+          <div className="toast error" role="alert">
+            {error}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
+
 createRoot(document.getElementById("root")!).render(<App />);
