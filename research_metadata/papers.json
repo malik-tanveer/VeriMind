@@ -1,0 +1,829 @@
+{
+  "schema_version": "1.0",
+  "paper_count": 34,
+  "papers": [
+    {
+      "id": "arxiv-2005.11401",
+      "title": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+      "authors": [
+        "Patrick Lewis",
+        "Ethan Perez",
+        "Aleksandra Piktus",
+        "Fabio Petroni",
+        "Vladimir Karpukhin",
+        "Naman Goyal",
+        "Heinrich Küttler",
+        "Mike Lewis",
+        "Wen-tau Yih",
+        "Tim Rocktäschel",
+        "Sebastian Riedel",
+        "Douwe Kiela"
+      ],
+      "year": 2020,
+      "doi": "10.48550/arXiv.2005.11401",
+      "venue": "NeurIPS 2020",
+      "category": "rag",
+      "abstract": "Large pre-trained language models have been shown to store factual knowledge in their parameters, and achieve state-of-the-art results when fine-tuned on downstream NLP tasks. However, their ability to access and precisely manipulate knowledge is still limited, and hence on knowledge-intensive tasks, their performance lags behind task-specific architectures. Additionally, providing provenance for their decisions and updating their world knowledge remain open research problems. Pre-trained models with a differentiable access mechanism to explicit non-parametric memory can overcome this issue, but have so far been only investigated for extractive downstream tasks. We explore a general-purpose fine-tuning recipe for retrieval-augmented generation (RAG) -- models which combine pre-trained parametric and non-parametric memory for language generation. We introduce RAG models where the parametric memory is a pre-trained seq2seq model and the non-parametric memory is a dense vector index of Wikipedia, accessed with a pre-trained neural retriever. We compare two RAG formulations, one which conditions on the same retrieved passages across the whole generated sequence, the other can use different passages per token. We fine-tune and evaluate our models on a wide range of knowledge-intensive NLP tasks and set the state-of-the-art on three open domain QA tasks, outperforming parametric seq2seq models and task-specific retrieve-and-extract architectures. For language generation tasks, we find that RAG models generate more specific, diverse and factual language than a state-of-the-art parametric-only seq2seq baseline.",
+      "url": "https://arxiv.org/abs/2005.11401",
+      "pdf_url": "https://arxiv.org/pdf/2005.11401.pdf",
+      "pdf_path": "research_papers/rag/2005_11401_retrieval_augmented_generation_for_knowledge_int.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/retrieval.py",
+        "services/llm_provider.py",
+        "api/rag.py"
+      ]
+    },
+    {
+      "id": "arxiv-2002.08909",
+      "title": "REALM: Retrieval-Augmented Language Model Pre-Training",
+      "authors": [
+        "Kelvin Guu",
+        "Kenton Lee",
+        "Zora Tung",
+        "Panupong Pasupat",
+        "Ming-Wei Chang"
+      ],
+      "year": 2020,
+      "doi": "10.48550/arXiv.2002.08909",
+      "venue": "ICML 2020",
+      "category": "rag",
+      "abstract": "Language model pre-training has been shown to capture a surprising amount of world knowledge, crucial for NLP tasks such as question answering. However, this knowledge is stored implicitly in the parameters of a neural network, requiring ever-larger networks to cover more facts. To capture knowledge in a more modular and interpretable way, we augment language model pre-training with a latent knowledge retriever, which allows the model to retrieve and attend over documents from a large corpus such as Wikipedia, used during pre-training, fine-tuning and inference. For the first time, we show how to pre-train such a knowledge retriever in an unsupervised manner, using masked language modeling as the learning signal and backpropagating through a retrieval step that considers millions of documents. We demonstrate the effectiveness of Retrieval-Augmented Language Model pre-training (REALM) by fine-tuning on the challenging task of Open-domain Question Answering (Open-QA). We compare against state-of-the-art models for both explicit and implicit knowledge storage on three popular Open-QA benchmarks, and find that we outperform all previous methods by a significant margin (4-16% absolute accuracy), while also providing qualitative benefits such as interpretability and modularity.",
+      "url": "https://arxiv.org/abs/2002.08909",
+      "pdf_url": "https://arxiv.org/pdf/2002.08909.pdf",
+      "pdf_path": "research_papers/rag/2002_08909_realm_retrieval_augmented_language_model_pre_tra.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/embeddings.py",
+        "services/retrieval.py"
+      ]
+    },
+    {
+      "id": "arxiv-2004.04906",
+      "title": "Dense Passage Retrieval for Open-Domain Question Answering",
+      "authors": [
+        "Vladimir Karpukhin",
+        "Barlas Oğuz",
+        "Sewon Min",
+        "Patrick Lewis",
+        "Ledell Wu",
+        "Sergey Edunov",
+        "Danqi Chen",
+        "Wen-tau Yih"
+      ],
+      "year": 2020,
+      "doi": "10.18653/v1/2020.emnlp-main.550",
+      "venue": "EMNLP 2020",
+      "category": "rag",
+      "abstract": "Open-domain question answering relies on efficient passage retrieval to select candidate contexts, where traditional sparse vector space models, such as TF-IDF or BM25, are the de facto method. In this work, we show that retrieval can be practically implemented using dense representations alone, where embeddings are learned from a small number of questions and passages by a simple dual-encoder framework. When evaluated on a wide range of open-domain QA datasets, our dense retriever outperforms a strong Lucene-BM25 system largely by 9%-19% absolute in terms of top-20 passage retrieval accuracy, and helps our end-to-end QA system establish new state-of-the-art on multiple open-domain QA benchmarks.",
+      "url": "https://arxiv.org/abs/2004.04906",
+      "pdf_url": "https://arxiv.org/pdf/2004.04906.pdf",
+      "pdf_path": "research_papers/rag/2004_04906_dense_passage_retrieval_for_open_domain_question.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/embeddings.py",
+        "services/vector_store.py"
+      ]
+    },
+    {
+      "id": "arxiv-2004.12832",
+      "title": "ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT",
+      "authors": [
+        "Omar Khattab",
+        "Matei Zaharia"
+      ],
+      "year": 2020,
+      "doi": "10.1145/3397271.3401075",
+      "venue": "SIGIR 2020",
+      "category": "rag",
+      "abstract": "Recent progress in Natural Language Understanding (NLU) is driving fast-paced advances in Information Retrieval (IR), largely owed to fine-tuning deep language models (LMs) for document ranking. While remarkably effective, the ranking models based on these LMs increase computational cost by orders of magnitude over prior approaches, particularly as they must feed each query-document pair through a massive neural network to compute a single relevance score. To tackle this, we present ColBERT, a novel ranking model that adapts deep LMs (in particular, BERT) for efficient retrieval. ColBERT introduces a late interaction architecture that independently encodes the query and the document using BERT and then employs a cheap yet powerful interaction step that models their fine-grained similarity. By delaying and yet retaining this fine-granular interaction, ColBERT can leverage the expressiveness of deep LMs while simultaneously gaining the ability to pre-compute document representations offline, considerably speeding up query processing. Beyond reducing the cost of re-ranking the documents retrieved by a traditional model, ColBERT's pruning-friendly interaction mechanism enables leveraging vector-similarity indexes for end-to-end retrieval directly from a large document collection. We extensively evaluate ColBERT using two recent passage search datasets. Results show that ColBERT's effectiveness is competitive with existing BERT-based models (and outperforms every non-BERT baseline), while executing two orders-of-magnitude faster and requiring four orders-of-magnitude fewer FLOPs per query.",
+      "url": "https://arxiv.org/abs/2004.12832",
+      "pdf_url": "https://arxiv.org/pdf/2004.12832.pdf",
+      "pdf_path": "research_papers/rag/2004_12832_colbert_efficient_and_effective_passage_search_v.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/retrieval.py"
+      ]
+    },
+    {
+      "id": "arxiv-2310.11511",
+      "title": "Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection",
+      "authors": [
+        "Akari Asai",
+        "Zeqiu Wu",
+        "Yizhong Wang",
+        "Avirup Sil",
+        "Hannaneh Hajishirzi"
+      ],
+      "year": 2023,
+      "doi": "10.48550/arXiv.2310.11511",
+      "venue": "ICLR 2024",
+      "category": "rag",
+      "abstract": "Despite their remarkable capabilities, large language models (LLMs) often produce responses containing factual inaccuracies due to their sole reliance on the parametric knowledge they encapsulate. Retrieval-Augmented Generation (RAG), an ad hoc approach that augments LMs with retrieval of relevant knowledge, decreases such issues. However, indiscriminately retrieving and incorporating a fixed number of retrieved passages, regardless of whether retrieval is necessary, or passages are relevant, diminishes LM versatility or can lead to unhelpful response generation. We introduce a new framework called Self-Reflective Retrieval-Augmented Generation (Self-RAG) that enhances an LM's quality and factuality through retrieval and self-reflection. Our framework trains a single arbitrary LM that adaptively retrieves passages on-demand, and generates and reflects on retrieved passages and its own generations using special tokens, called reflection tokens. Generating reflection tokens makes the LM controllable during the inference phase, enabling it to tailor its behavior to diverse task requirements. Experiments show that Self-RAG (7B and 13B parameters) significantly outperforms state-of-the-art LLMs and retrieval-augmented models on a diverse set of tasks. Specifically, Self-RAG outperforms ChatGPT and retrieval-augmented Llama2-chat on Open-domain QA, reasoning and fact verification tasks, and it shows significant gains in improving factuality and citation accuracy for long-form generations relative to these models.",
+      "url": "https://arxiv.org/abs/2310.11511",
+      "pdf_url": "https://arxiv.org/pdf/2310.11511.pdf",
+      "pdf_path": "research_papers/rag/2310_11511_self_rag_learning_to_retrieve_generate_and_criti.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/verify.py",
+        "services/retrieval.py"
+      ]
+    },
+    {
+      "id": "arxiv-2401.15884",
+      "title": "Corrective Retrieval Augmented Generation",
+      "authors": [
+        "Shi-Qi Yan",
+        "Jia-Chen Gu",
+        "Yun Zhu",
+        "Zhen-Hua Ling"
+      ],
+      "year": 2024,
+      "doi": "10.48550/arXiv.2401.15884",
+      "venue": "arXiv 2024",
+      "category": "rag",
+      "abstract": "Large language models (LLMs) inevitably exhibit hallucinations since the accuracy of generated texts cannot be secured solely by the parametric knowledge they encapsulate. Although retrieval-augmented generation (RAG) is a practicable complement to LLMs, it relies heavily on the relevance of retrieved documents, raising concerns about how the model behaves if retrieval goes wrong. To this end, we propose the Corrective Retrieval Augmented Generation (CRAG) to improve the robustness of generation. Specifically, a lightweight retrieval evaluator is designed to assess the overall quality of retrieved documents for a query, returning a confidence degree based on which different knowledge retrieval actions can be triggered. Since retrieval from static and limited corpora can only return sub-optimal documents, large-scale web searches are utilized as an extension for augmenting the retrieval results. Besides, a decompose-then-recompose algorithm is designed for retrieved documents to selectively focus on key information and filter out irrelevant information in them. CRAG is plug-and-play and can be seamlessly coupled with various RAG-based approaches. Experiments on four datasets covering short- and long-form generation tasks show that CRAG can significantly improve the performance of RAG-based approaches.",
+      "url": "https://arxiv.org/abs/2401.15884",
+      "pdf_url": "https://arxiv.org/pdf/2401.15884.pdf",
+      "pdf_path": "research_papers/rag/2401_15884_corrective_retrieval_augmented_generation.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/retrieval.py",
+        "services/verify.py"
+      ]
+    },
+    {
+      "id": "arxiv-2307.03172",
+      "title": "Lost in the Middle: How Language Models Use Long Contexts",
+      "authors": [
+        "Nelson F. Liu",
+        "Kevin Lin",
+        "John Hewitt",
+        "Ashwin Paranjape",
+        "Michele Bevilacqua",
+        "Fabio Petroni",
+        "Percy Liang"
+      ],
+      "year": 2023,
+      "doi": "10.1162/tacl_a_00638",
+      "venue": "TACL 2024",
+      "category": "rag",
+      "abstract": "While recent language models have the ability to take long contexts as input, relatively little is known about how well they use longer context. We analyze the performance of language models on two tasks that require identifying relevant information in their input contexts: multi-document question answering and key-value retrieval. We find that performance can degrade significantly when changing the position of relevant information, indicating that current language models do not robustly make use of information in long input contexts. In particular, we observe that performance is often highest when relevant information occurs at the beginning or end of the input context, and significantly degrades when models must access relevant information in the middle of long contexts, even for explicitly long-context models. Our analysis provides a better understanding of how language models use their input context and provides new evaluation protocols for future long-context language models.",
+      "url": "https://arxiv.org/abs/2307.03172",
+      "pdf_url": "https://arxiv.org/pdf/2307.03172.pdf",
+      "pdf_path": "research_papers/rag/2307_03172_lost_in_the_middle_how_language_models_use_long.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/retrieval.py",
+        "services/llm_provider.py"
+      ]
+    },
+    {
+      "id": "arxiv-2309.15217",
+      "title": "Ragas: Automated Evaluation of Retrieval Augmented Generation",
+      "authors": [
+        "Shahul Es",
+        "Jithin James",
+        "Luis Espinosa-Anke",
+        "Steven Schockaert"
+      ],
+      "year": 2023,
+      "doi": "10.48550/arXiv.2309.15217",
+      "venue": "EACL 2024 Demo",
+      "category": "rag",
+      "abstract": "We introduce Ragas (Retrieval Augmented Generation Assessment), a framework for reference-free evaluation of Retrieval Augmented Generation (RAG) pipelines. RAG systems are composed of a retrieval and an LLM based generation module, and provide LLMs with knowledge from a reference textual database, which enables them to act as a natural language layer between a user and textual databases, reducing the risk of hallucinations. Evaluating RAG architectures is, however, challenging because there are several dimensions to consider: the ability of the retrieval system to identify relevant and focused context passages, the ability of the LLM to exploit such passages in a faithful way, or the quality of the generation itself. With Ragas, we put forward a suite of metrics which can be used to evaluate these different dimensions \\textit{without having to rely on ground truth human annotations}. We posit that such a framework can crucially contribute to faster evaluation cycles of RAG architectures, which is especially important given the fast adoption of LLMs.",
+      "url": "https://arxiv.org/abs/2309.15217",
+      "pdf_url": "https://arxiv.org/pdf/2309.15217.pdf",
+      "pdf_path": "research_papers/rag/2309_15217_ragas_automated_evaluation_of_retrieval_augmente.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "api/rag.py",
+        "evaluation"
+      ]
+    },
+    {
+      "id": "arxiv-1912.13318",
+      "title": "LayoutLM: Pre-training of Text and Layout for Document Image Understanding",
+      "authors": [
+        "Yiheng Xu",
+        "Minghao Li",
+        "Lei Cui",
+        "Shaohan Huang",
+        "Furu Wei",
+        "Ming Zhou"
+      ],
+      "year": 2019,
+      "doi": "10.1145/3394486.3403172",
+      "venue": "KDD 2020",
+      "category": "document_ai_ocr",
+      "abstract": "Pre-training techniques have been verified successfully in a variety of NLP tasks in recent years. Despite the widespread use of pre-training models for NLP applications, they almost exclusively focus on text-level manipulation, while neglecting layout and style information that is vital for document image understanding. In this paper, we propose the \\textbf{LayoutLM} to jointly model interactions between text and layout information across scanned document images, which is beneficial for a great number of real-world document image understanding tasks such as information extraction from scanned documents. Furthermore, we also leverage image features to incorporate words' visual information into LayoutLM. To the best of our knowledge, this is the first time that text and layout are jointly learned in a single framework for document-level pre-training. It achieves new state-of-the-art results in several downstream tasks, including form understanding (from 70.72 to 79.27), receipt understanding (from 94.02 to 95.24) and document image classification (from 93.07 to 94.42). The code and pre-trained LayoutLM models are publicly available at \\url{https://aka.ms/layoutlm}.",
+      "url": "https://arxiv.org/abs/1912.13318",
+      "pdf_url": "https://arxiv.org/pdf/1912.13318.pdf",
+      "pdf_path": "research_papers/document_ai_ocr/1912_13318_layoutlm_pre_training_of_text_and_layout_for_doc.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/process.py",
+        "services/vision.py"
+      ]
+    },
+    {
+      "id": "arxiv-2012.14740",
+      "title": "LayoutLMv2: Multi-modal Pre-training for Visually-Rich Document Understanding",
+      "authors": [
+        "Yang Xu",
+        "Yiheng Xu",
+        "Tengchao Lv",
+        "Lei Cui",
+        "Furu Wei",
+        "Guoxin Wang",
+        "Yijuan Lu",
+        "Dinei Florencio",
+        "Cha Zhang",
+        "Wanxiang Che",
+        "Min Zhang",
+        "Lidong Zhou"
+      ],
+      "year": 2020,
+      "doi": "10.18653/v1/2021.acl-long.201",
+      "venue": "ACL-IJCNLP 2021",
+      "category": "document_ai_ocr",
+      "abstract": "Pre-training of text and layout has proved effective in a variety of visually-rich document understanding tasks due to its effective model architecture and the advantage of large-scale unlabeled scanned/digital-born documents. We propose LayoutLMv2 architecture with new pre-training tasks to model the interaction among text, layout, and image in a single multi-modal framework. Specifically, with a two-stream multi-modal Transformer encoder, LayoutLMv2 uses not only the existing masked visual-language modeling task but also the new text-image alignment and text-image matching tasks, which make it better capture the cross-modality interaction in the pre-training stage. Meanwhile, it also integrates a spatial-aware self-attention mechanism into the Transformer architecture so that the model can fully understand the relative positional relationship among different text blocks. Experiment results show that LayoutLMv2 outperforms LayoutLM by a large margin and achieves new state-of-the-art results on a wide variety of downstream visually-rich document understanding tasks, including FUNSD (0.7895 $\\to$ 0.8420), CORD (0.9493 $\\to$ 0.9601), SROIE (0.9524 $\\to$ 0.9781), Kleister-NDA (0.8340 $\\to$ 0.8520), RVL-CDIP (0.9443 $\\to$ 0.9564), and DocVQA (0.7295 $\\to$ 0.8672). We made our model and code publicly available at \\url{https://aka.ms/layoutlmv2}.",
+      "url": "https://arxiv.org/abs/2012.14740",
+      "pdf_url": "https://arxiv.org/pdf/2012.14740.pdf",
+      "pdf_path": "research_papers/document_ai_ocr/2012_14740_layoutlmv2_multi_modal_pre_training_for_visually.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/process.py",
+        "services/vision.py"
+      ]
+    },
+    {
+      "id": "arxiv-2204.08387",
+      "title": "LayoutLMv3: Pre-training for Document AI with Unified Text and Image Masking",
+      "authors": [
+        "Yupan Huang",
+        "Tengchao Lv",
+        "Lei Cui",
+        "Yutong Lu",
+        "Furu Wei"
+      ],
+      "year": 2022,
+      "doi": "10.1145/3503161.3548112",
+      "venue": "ACM MM 2022",
+      "category": "document_ai_ocr",
+      "abstract": "Self-supervised pre-training techniques have achieved remarkable progress in Document AI. Most multimodal pre-trained models use a masked language modeling objective to learn bidirectional representations on the text modality, but they differ in pre-training objectives for the image modality. This discrepancy adds difficulty to multimodal representation learning. In this paper, we propose \\textbf{LayoutLMv3} to pre-train multimodal Transformers for Document AI with unified text and image masking. Additionally, LayoutLMv3 is pre-trained with a word-patch alignment objective to learn cross-modal alignment by predicting whether the corresponding image patch of a text word is masked. The simple unified architecture and training objectives make LayoutLMv3 a general-purpose pre-trained model for both text-centric and image-centric Document AI tasks. Experimental results show that LayoutLMv3 achieves state-of-the-art performance not only in text-centric tasks, including form understanding, receipt understanding, and document visual question answering, but also in image-centric tasks such as document image classification and document layout analysis. The code and models are publicly available at \\url{https://aka.ms/layoutlmv3}.",
+      "url": "https://arxiv.org/abs/2204.08387",
+      "pdf_url": "https://arxiv.org/pdf/2204.08387.pdf",
+      "pdf_path": "research_papers/document_ai_ocr/2204_08387_layoutlmv3_pre_training_for_document_ai_with_uni.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/process.py",
+        "services/chunking.py"
+      ]
+    },
+    {
+      "id": "arxiv-2111.15664",
+      "title": "OCR-free Document Understanding Transformer",
+      "authors": [
+        "Geewook Kim",
+        "Teakgyu Hong",
+        "Moonbin Yim",
+        "Jeongyeon Nam",
+        "Jinyoung Park",
+        "Jinyeong Yim",
+        "Wonseok Hwang",
+        "Sangdoo Yun",
+        "Dongyoon Han",
+        "Seunghyun Park"
+      ],
+      "year": 2021,
+      "doi": "10.1007/978-3-031-19815-1_29",
+      "venue": "ECCV 2022",
+      "category": "document_ai_ocr",
+      "abstract": "Understanding document images (e.g., invoices) is a core but challenging task since it requires complex functions such as reading text and a holistic understanding of the document. Current Visual Document Understanding (VDU) methods outsource the task of reading text to off-the-shelf Optical Character Recognition (OCR) engines and focus on the understanding task with the OCR outputs. Although such OCR-based approaches have shown promising performance, they suffer from 1) high computational costs for using OCR; 2) inflexibility of OCR models on languages or types of document; 3) OCR error propagation to the subsequent process. To address these issues, in this paper, we introduce a novel OCR-free VDU model named Donut, which stands for Document understanding transformer. As the first step in OCR-free VDU research, we propose a simple architecture (i.e., Transformer) with a pre-training objective (i.e., cross-entropy loss). Donut is conceptually simple yet effective. Through extensive experiments and analyses, we show a simple OCR-free VDU model, Donut, achieves state-of-the-art performances on various VDU tasks in terms of both speed and accuracy. In addition, we offer a synthetic data generator that helps the model pre-training to be flexible in various languages and domains. The code, trained model and synthetic data are available at https://github.com/clovaai/donut.",
+      "url": "https://arxiv.org/abs/2111.15664",
+      "pdf_url": "https://arxiv.org/pdf/2111.15664.pdf",
+      "pdf_path": "research_papers/document_ai_ocr/2111_15664_ocr_free_document_understanding_transformer.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/vision.py"
+      ]
+    },
+    {
+      "id": "arxiv-2106.11539",
+      "title": "DocFormer: End-to-End Transformer for Document Understanding",
+      "authors": [
+        "Srikar Appalaraju",
+        "Bhavan Jasani",
+        "Bhargava Urala Kota",
+        "Yusheng Xie",
+        "R. Manmatha"
+      ],
+      "year": 2021,
+      "doi": "10.1109/ICCV48922.2021.00103",
+      "venue": "ICCV 2021",
+      "category": "document_ai_ocr",
+      "abstract": "We present DocFormer -- a multi-modal transformer based architecture for the task of Visual Document Understanding (VDU). VDU is a challenging problem which aims to understand documents in their varied formats (forms, receipts etc.) and layouts. In addition, DocFormer is pre-trained in an unsupervised fashion using carefully designed tasks which encourage multi-modal interaction. DocFormer uses text, vision and spatial features and combines them using a novel multi-modal self-attention layer. DocFormer also shares learned spatial embeddings across modalities which makes it easy for the model to correlate text to visual tokens and vice versa. DocFormer is evaluated on 4 different datasets each with strong baselines. DocFormer achieves state-of-the-art results on all of them, sometimes beating models 4x its size (in no. of parameters).",
+      "url": "https://arxiv.org/abs/2106.11539",
+      "pdf_url": "https://arxiv.org/pdf/2106.11539.pdf",
+      "pdf_path": "research_papers/document_ai_ocr/2106_11539_docformer_end_to_end_transformer_for_document_un.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/process.py"
+      ]
+    },
+    {
+      "id": "arxiv-2109.10282",
+      "title": "TrOCR: Transformer-based Optical Character Recognition with Pre-trained Models",
+      "authors": [
+        "Minghao Li",
+        "Tengchao Lv",
+        "Jingye Chen",
+        "Lei Cui",
+        "Yijuan Lu",
+        "Dinei Florencio",
+        "Cha Zhang",
+        "Zhoujun Li",
+        "Furu Wei"
+      ],
+      "year": 2021,
+      "doi": "10.1609/aaai.v37i11.26538",
+      "venue": "AAAI 2023",
+      "category": "document_ai_ocr",
+      "abstract": "Text recognition is a long-standing research problem for document digitalization. Existing approaches are usually built based on CNN for image understanding and RNN for char-level text generation. In addition, another language model is usually needed to improve the overall accuracy as a post-processing step. In this paper, we propose an end-to-end text recognition approach with pre-trained image Transformer and text Transformer models, namely TrOCR, which leverages the Transformer architecture for both image understanding and wordpiece-level text generation. The TrOCR model is simple but effective, and can be pre-trained with large-scale synthetic data and fine-tuned with human-labeled datasets. Experiments show that the TrOCR model outperforms the current state-of-the-art models on the printed, handwritten and scene text recognition tasks. The TrOCR models and code are publicly available at \\url{https://aka.ms/trocr}.",
+      "url": "https://arxiv.org/abs/2109.10282",
+      "pdf_url": "https://arxiv.org/pdf/2109.10282.pdf",
+      "pdf_path": "research_papers/document_ai_ocr/2109_10282_trocr_transformer_based_optical_character_recogn.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/vision.py"
+      ]
+    },
+    {
+      "id": "arxiv-1803.05355",
+      "title": "FEVER: a large-scale dataset for Fact Extraction and VERification",
+      "authors": [
+        "James Thorne",
+        "Andreas Vlachos",
+        "Christos Christodoulopoulos",
+        "Arpit Mittal"
+      ],
+      "year": 2018,
+      "doi": "10.18653/v1/N18-1074",
+      "venue": "NAACL-HLT 2018",
+      "category": "fact_verification",
+      "abstract": "In this paper we introduce a new publicly available dataset for verification against textual sources, FEVER: Fact Extraction and VERification. It consists of 185,445 claims generated by altering sentences extracted from Wikipedia and subsequently verified without knowledge of the sentence they were derived from. The claims are classified as Supported, Refuted or NotEnoughInfo by annotators achieving 0.6841 in Fleiss $κ$. For the first two classes, the annotators also recorded the sentence(s) forming the necessary evidence for their judgment. To characterize the challenge of the dataset presented, we develop a pipeline approach and compare it to suitably designed oracles. The best accuracy we achieve on labeling a claim accompanied by the correct evidence is 31.87%, while if we ignore the evidence we achieve 50.91%. Thus we believe that FEVER is a challenging testbed that will help stimulate progress on claim verification against textual sources.",
+      "url": "https://arxiv.org/abs/1803.05355",
+      "pdf_url": "https://arxiv.org/pdf/1803.05355.pdf",
+      "pdf_path": "research_papers/fact_verification/1803_05355_fever_a_large_scale_dataset_for_fact_extraction.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/verify.py"
+      ]
+    },
+    {
+      "id": "arxiv-2004.14974",
+      "title": "Fact or Fiction: Verifying Scientific Claims",
+      "authors": [
+        "David Wadden",
+        "Shanchuan Lin",
+        "Kyle Lo",
+        "Lucy Lu Wang",
+        "Madeleine van Zuylen",
+        "Arman Cohan",
+        "Hannaneh Hajishirzi"
+      ],
+      "year": 2020,
+      "doi": "10.18653/v1/2020.emnlp-main.609",
+      "venue": "EMNLP 2020",
+      "category": "fact_verification",
+      "abstract": "We introduce scientific claim verification, a new task to select abstracts from the research literature containing evidence that SUPPORTS or REFUTES a given scientific claim, and to identify rationales justifying each decision. To study this task, we construct SciFact, a dataset of 1.4K expert-written scientific claims paired with evidence-containing abstracts annotated with labels and rationales. We develop baseline models for SciFact, and demonstrate that simple domain adaptation techniques substantially improve performance compared to models trained on Wikipedia or political news. We show that our system is able to verify claims related to COVID-19 by identifying evidence from the CORD-19 corpus. Our experiments indicate that SciFact will provide a challenging testbed for the development of new systems designed to retrieve and reason over corpora containing specialized domain knowledge. Data and code for this new task are publicly available at https://github.com/allenai/scifact. A leaderboard and COVID-19 fact-checking demo are available at https://scifact.apps.allenai.org.",
+      "url": "https://arxiv.org/abs/2004.14974",
+      "pdf_url": "https://arxiv.org/pdf/2004.14974.pdf",
+      "pdf_path": "research_papers/fact_verification/2004_14974_fact_or_fiction_verifying_scientific_claims.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/verify.py",
+        "api/rag.py"
+      ]
+    },
+    {
+      "id": "arxiv-1809.09600",
+      "title": "HotpotQA: A Dataset for Diverse, Explainable Multi-hop Question Answering",
+      "authors": [
+        "Zhilin Yang",
+        "Peng Qi",
+        "Saizheng Zhang",
+        "Yoshua Bengio",
+        "William W. Cohen",
+        "Ruslan Salakhutdinov",
+        "Christopher D. Manning"
+      ],
+      "year": 2018,
+      "doi": "10.18653/v1/D18-1259",
+      "venue": "EMNLP 2018",
+      "category": "fact_verification",
+      "abstract": "Existing question answering (QA) datasets fail to train QA systems to perform complex reasoning and provide explanations for answers. We introduce HotpotQA, a new dataset with 113k Wikipedia-based question-answer pairs with four key features: (1) the questions require finding and reasoning over multiple supporting documents to answer; (2) the questions are diverse and not constrained to any pre-existing knowledge bases or knowledge schemas; (3) we provide sentence-level supporting facts required for reasoning, allowing QA systems to reason with strong supervision and explain the predictions; (4) we offer a new type of factoid comparison questions to test QA systems' ability to extract relevant facts and perform necessary comparison. We show that HotpotQA is challenging for the latest QA systems, and the supporting facts enable models to improve performance and make explainable predictions.",
+      "url": "https://arxiv.org/abs/1809.09600",
+      "pdf_url": "https://arxiv.org/pdf/1809.09600.pdf",
+      "pdf_path": "research_papers/fact_verification/1809_09600_hotpotqa_a_dataset_for_diverse_explainable_multi.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/retrieval.py",
+        "services/verify.py"
+      ]
+    },
+    {
+      "id": "arxiv-1909.03242",
+      "title": "MultiFC: A Real-World Multi-Domain Dataset for Evidence-Based Fact Checking of Claims",
+      "authors": [
+        "Isabelle Augenstein",
+        "Christina Lioma",
+        "Dongsheng Wang",
+        "Lucas Chaves Lima",
+        "Casper Hansen",
+        "Christian Hansen",
+        "Jakob Grue Simonsen"
+      ],
+      "year": 2019,
+      "doi": "10.18653/v1/D19-1475",
+      "venue": "EMNLP-IJCNLP 2019",
+      "category": "fact_verification",
+      "abstract": "We contribute the largest publicly available dataset of naturally occurring factual claims for the purpose of automatic claim verification. It is collected from 26 fact checking websites in English, paired with textual sources and rich metadata, and labelled for veracity by human expert journalists. We present an in-depth analysis of the dataset, highlighting characteristics and challenges. Further, we present results for automatic veracity prediction, both with established baselines and with a novel method for joint ranking of evidence pages and predicting veracity that outperforms all baselines. Significant performance increases are achieved by encoding evidence, and by modelling metadata. Our best-performing model achieves a Macro F1 of 49.2%, showing that this is a challenging testbed for claim veracity prediction.",
+      "url": "https://arxiv.org/abs/1909.03242",
+      "pdf_url": "https://arxiv.org/pdf/1909.03242.pdf",
+      "pdf_path": "research_papers/fact_verification/1909_03242_multifc_a_real_world_multi_domain_dataset_for_ev.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/verify.py"
+      ]
+    },
+    {
+      "id": "arxiv-2305.13117",
+      "title": "AVeriTeC: A Dataset for Real-world Claim Verification with Evidence from the Web",
+      "authors": [
+        "Michael Schlichtkrull",
+        "Zhijiang Guo",
+        "Andreas Vlachos"
+      ],
+      "year": 2023,
+      "doi": "10.48550/arXiv.2305.13117",
+      "venue": "NeurIPS 2023 Datasets & Benchmarks",
+      "category": "fact_verification",
+      "abstract": "Existing datasets for automated fact-checking have substantial limitations, such as relying on artificial claims, lacking annotations for evidence and intermediate reasoning, or including evidence published after the claim. In this paper we introduce AVeriTeC, a new dataset of 4,568 real-world claims covering fact-checks by 50 different organizations. Each claim is annotated with question-answer pairs supported by evidence available online, as well as textual justifications explaining how the evidence combines to produce a verdict. Through a multi-round annotation process, we avoid common pitfalls including context dependence, evidence insufficiency, and temporal leakage, and reach a substantial inter-annotator agreement of $κ=0.619$ on verdicts. We develop a baseline as well as an evaluation scheme for verifying claims through several question-answering steps against the open web.",
+      "url": "https://arxiv.org/abs/2305.13117",
+      "pdf_url": "https://arxiv.org/pdf/2305.13117.pdf",
+      "pdf_path": "research_papers/fact_verification/2305_13117_averitec_a_dataset_for_real_world_claim_verifica.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/verify.py"
+      ]
+    },
+    {
+      "id": "arxiv-2203.10244",
+      "title": "ChartQA: A Benchmark for Question Answering about Charts with Visual and Logical Reasoning",
+      "authors": [
+        "Ahmed Masry",
+        "Do Xuan Long",
+        "Jia Qing Tan",
+        "Shafiq Joty",
+        "Enamul Hoque"
+      ],
+      "year": 2022,
+      "doi": "10.18653/v1/2022.findings-acl.177",
+      "venue": "Findings of ACL 2022",
+      "category": "chart_table",
+      "abstract": "Charts are very popular for analyzing data. When exploring charts, people often ask a variety of complex reasoning questions that involve several logical and arithmetic operations. They also commonly refer to visual features of a chart in their questions. However, most existing datasets do not focus on such complex reasoning questions as their questions are template-based and answers come from a fixed-vocabulary. In this work, we present a large-scale benchmark covering 9.6K human-written questions as well as 23.1K questions generated from human-written chart summaries. To address the unique challenges in our benchmark involving visual and logical reasoning over charts, we present two transformer-based models that combine visual features and the data table of the chart in a unified way to answer questions. While our models achieve the state-of-the-art results on the previous datasets as well as on our benchmark, the evaluation also reveals several challenges in answering complex reasoning questions.",
+      "url": "https://arxiv.org/abs/2203.10244",
+      "pdf_url": "https://arxiv.org/pdf/2203.10244.pdf",
+      "pdf_path": "research_papers/chart_table/2203_10244_chartqa_a_benchmark_for_question_answering_about.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/vision.py",
+        "notebooks/05_chart_document_analysis.ipynb"
+      ]
+    },
+    {
+      "id": "arxiv-1909.00997",
+      "title": "PlotQA: Reasoning over Scientific Plots",
+      "authors": [
+        "Nitesh Methani",
+        "Pritha Ganguly",
+        "Mitesh M. Khapra",
+        "Pratyush Kumar"
+      ],
+      "year": 2019,
+      "doi": "10.1109/WACV45572.2020.9093574",
+      "venue": "WACV 2020",
+      "category": "chart_table",
+      "abstract": "Existing synthetic datasets (FigureQA, DVQA) for reasoning over plots do not contain variability in data labels, real-valued data, or complex reasoning questions. Consequently, proposed models for these datasets do not fully address the challenge of reasoning over plots. In particular, they assume that the answer comes either from a small fixed size vocabulary or from a bounding box within the image. However, in practice, this is an unrealistic assumption because many questions require reasoning and thus have real-valued answers which appear neither in a small fixed size vocabulary nor in the image. In this work, we aim to bridge this gap between existing datasets and real-world plots. Specifically, we propose PlotQA with 28.9 million question-answer pairs over 224,377 plots on data from real-world sources and questions based on crowd-sourced question templates. Further, 80.76% of the out-of-vocabulary (OOV) questions in PlotQA have answers that are not in a fixed vocabulary. Analysis of existing models on PlotQA reveals that they cannot deal with OOV questions: their overall accuracy on our dataset is in single digits. This is not surprising given that these models were not designed for such questions. As a step towards a more holistic model which can address fixed vocabulary as well as OOV questions, we propose a hybrid approach: Specific questions are answered by choosing the answer from a fixed vocabulary or by extracting it from a predicted bounding box in the plot, while other questions are answered with a table question-answering engine which is fed with a structured table generated by detecting visual elements from the image. On the existing DVQA dataset, our model has an accuracy of 58%, significantly improving on the highest reported accuracy of 46%. On PlotQA, our model has an accuracy of 22.52%, which is significantly better than state of the art models.",
+      "url": "https://arxiv.org/abs/1909.00997",
+      "pdf_url": "https://arxiv.org/pdf/1909.00997.pdf",
+      "pdf_path": "research_papers/chart_table/1909_00997_plotqa_reasoning_over_scientific_plots.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/vision.py"
+      ]
+    },
+    {
+      "id": "arxiv-2109.00122",
+      "title": "FinQA: A Dataset of Numerical Reasoning over Financial Data",
+      "authors": [
+        "Zhiyu Chen",
+        "Wenhu Chen",
+        "Charese Smiley",
+        "Sameena Shah",
+        "Iana Borova",
+        "Dylan Langdon",
+        "Reema Moussa",
+        "Matt Beane",
+        "Ting-Hao Huang",
+        "Bryan Routledge",
+        "William Yang Wang"
+      ],
+      "year": 2021,
+      "doi": "10.18653/v1/2021.emnlp-main.300",
+      "venue": "EMNLP 2021",
+      "category": "chart_table",
+      "abstract": "The sheer volume of financial statements makes it difficult for humans to access and analyze a business's financials. Robust numerical reasoning likewise faces unique challenges in this domain. In this work, we focus on answering deep questions over financial data, aiming to automate the analysis of a large corpus of financial documents. In contrast to existing tasks on general domain, the finance domain includes complex numerical reasoning and understanding of heterogeneous representations. To facilitate analytical progress, we propose a new large-scale dataset, FinQA, with Question-Answering pairs over Financial reports, written by financial experts. We also annotate the gold reasoning programs to ensure full explainability. We further introduce baselines and conduct comprehensive experiments in our dataset. The results demonstrate that popular, large, pre-trained models fall far short of expert humans in acquiring finance knowledge and in complex multi-step numerical reasoning on that knowledge. Our dataset -- the first of its kind -- should therefore enable significant, new community research into complex application domains. The dataset and code are publicly available\\url{https://github.com/czyssrs/FinQA}.",
+      "url": "https://arxiv.org/abs/2109.00122",
+      "pdf_url": "https://arxiv.org/pdf/2109.00122.pdf",
+      "pdf_path": "research_papers/chart_table/2109_00122_finqa_a_dataset_of_numerical_reasoning_over_fina.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/data_engine.py",
+        "services/assistant_service.py"
+      ]
+    },
+    {
+      "id": "arxiv-2105.07624",
+      "title": "TAT-QA: A Question Answering Benchmark on a Hybrid of Tabular and Textual Content in Finance",
+      "authors": [
+        "Fengbin Zhu",
+        "Wenqiang Lei",
+        "Youcheng Huang",
+        "Chao Wang",
+        "Shuo Zhang",
+        "Jiancheng Lv",
+        "Fuli Feng",
+        "Tat-Seng Chua"
+      ],
+      "year": 2021,
+      "doi": "10.18653/v1/2021.acl-long.254",
+      "venue": "ACL-IJCNLP 2021",
+      "category": "chart_table",
+      "abstract": "Hybrid data combining both tabular and textual content (e.g., financial reports) are quite pervasive in the real world. However, Question Answering (QA) over such hybrid data is largely neglected in existing research. In this work, we extract samples from real financial reports to build a new large-scale QA dataset containing both Tabular And Textual data, named TAT-QA, where numerical reasoning is usually required to infer the answer, such as addition, subtraction, multiplication, division, counting, comparison/sorting, and the compositions. We further propose a novel QA model termed TAGOP, which is capable of reasoning over both tables and text. It adopts sequence tagging to extract relevant cells from the table along with relevant spans from the text to infer their semantics, and then applies symbolic reasoning over them with a set of aggregation operators to arrive at the final answer. TAGOPachieves 58.0% inF1, which is an 11.1% absolute increase over the previous best baseline model, according to our experiments on TAT-QA. But this result still lags far behind performance of expert human, i.e.90.8% in F1. It is demonstrated that our TAT-QA is very challenging and can serve as a benchmark for training and testing powerful QA models that address hybrid form data.",
+      "url": "https://arxiv.org/abs/2105.07624",
+      "pdf_url": "https://arxiv.org/pdf/2105.07624.pdf",
+      "pdf_path": "research_papers/chart_table/2105_07624_tat_qa_a_question_answering_benchmark_on_a_hybri.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/process.py",
+        "services/data_engine.py"
+      ]
+    },
+    {
+      "id": "arxiv-2004.02349",
+      "title": "TAPAS: Weakly Supervised Table Parsing via Pre-training",
+      "authors": [
+        "Jonathan Herzig",
+        "Paweł Krzysztof Nowak",
+        "Thomas Müller",
+        "Francesco Piccinno",
+        "Julian Martin Eisenschlos"
+      ],
+      "year": 2020,
+      "doi": "10.18653/v1/2020.acl-main.398",
+      "venue": "ACL 2020",
+      "category": "chart_table",
+      "abstract": "Answering natural language questions over tables is usually seen as a semantic parsing task. To alleviate the collection cost of full logical forms, one popular approach focuses on weak supervision consisting of denotations instead of logical forms. However, training semantic parsers from weak supervision poses difficulties, and in addition, the generated logical forms are only used as an intermediate step prior to retrieving the denotation. In this paper, we present TAPAS, an approach to question answering over tables without generating logical forms. TAPAS trains from weak supervision, and predicts the denotation by selecting table cells and optionally applying a corresponding aggregation operator to such selection. TAPAS extends BERT's architecture to encode tables as input, initializes from an effective joint pre-training of text segments and tables crawled from Wikipedia, and is trained end-to-end. We experiment with three different semantic parsing datasets, and find that TAPAS outperforms or rivals semantic parsing models by improving state-of-the-art accuracy on SQA from 55.1 to 67.2 and performing on par with the state-of-the-art on WIKISQL and WIKITQ, but with a simpler model architecture. We additionally find that transfer learning, which is trivial in our setting, from WIKISQL to WIKITQ, yields 48.7 accuracy, 4.2 points above the state-of-the-art.",
+      "url": "https://arxiv.org/abs/2004.02349",
+      "pdf_url": "https://arxiv.org/pdf/2004.02349.pdf",
+      "pdf_path": "research_papers/chart_table/2004_02349_tapas_weakly_supervised_table_parsing_via_pre_tr.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/data_engine.py"
+      ]
+    },
+    {
+      "id": "arxiv-2110.00061",
+      "title": "PubTables-1M: Towards comprehensive table extraction from unstructured documents",
+      "authors": [
+        "Brandon Smock",
+        "Rohith Pesala",
+        "Robin Abraham"
+      ],
+      "year": 2021,
+      "doi": "10.1109/CVPR52688.2022.00459",
+      "venue": "CVPR 2022",
+      "category": "chart_table",
+      "abstract": "Recently, significant progress has been made applying machine learning to the problem of table structure inference and extraction from unstructured documents. However, one of the greatest challenges remains the creation of datasets with complete, unambiguous ground truth at scale. To address this, we develop a new, more comprehensive dataset for table extraction, called PubTables-1M. PubTables-1M contains nearly one million tables from scientific articles, supports multiple input modalities, and contains detailed header and location information for table structures, making it useful for a wide variety of modeling approaches. It also addresses a significant source of ground truth inconsistency observed in prior datasets called oversegmentation, using a novel canonicalization procedure. We demonstrate that these improvements lead to a significant increase in training performance and a more reliable estimate of model performance at evaluation for table structure recognition. Further, we show that transformer-based object detection models trained on PubTables-1M produce excellent results for all three tasks of detection, structure recognition, and functional analysis without the need for any special customization for these tasks. Data and code will be released at https://github.com/microsoft/table-transformer.",
+      "url": "https://arxiv.org/abs/2110.00061",
+      "pdf_url": "https://arxiv.org/pdf/2110.00061.pdf",
+      "pdf_path": "research_papers/chart_table/2110_00061_pubtables_1m_towards_comprehensive_table_extract.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/process.py"
+      ]
+    },
+    {
+      "id": "arxiv-1705.07874",
+      "title": "A Unified Approach to Interpreting Model Predictions",
+      "authors": [
+        "Scott Lundberg",
+        "Su-In Lee"
+      ],
+      "year": 2017,
+      "doi": "10.48550/arXiv.1705.07874",
+      "venue": "NeurIPS 2017",
+      "category": "data_science_ml",
+      "abstract": "Understanding why a model makes a certain prediction can be as crucial as the prediction's accuracy in many applications. However, the highest accuracy for large modern datasets is often achieved by complex models that even experts struggle to interpret, such as ensemble or deep learning models, creating a tension between accuracy and interpretability. In response, various methods have recently been proposed to help users interpret the predictions of complex models, but it is often unclear how these methods are related and when one method is preferable over another. To address this problem, we present a unified framework for interpreting predictions, SHAP (SHapley Additive exPlanations). SHAP assigns each feature an importance value for a particular prediction. Its novel components include: (1) the identification of a new class of additive feature importance measures, and (2) theoretical results showing there is a unique solution in this class with a set of desirable properties. The new class unifies six existing methods, notable because several recent methods in the class lack the proposed desirable properties. Based on insights from this unification, we present new methods that show improved computational performance and/or better consistency with human intuition than previous approaches.",
+      "url": "https://arxiv.org/abs/1705.07874",
+      "pdf_url": "https://arxiv.org/pdf/1705.07874.pdf",
+      "pdf_path": "research_papers/data_science_ml/1705_07874_a_unified_approach_to_interpreting_model_predict.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/ml_engine.py"
+      ]
+    },
+    {
+      "id": "arxiv-1602.04938",
+      "title": "\"Why Should I Trust You?\": Explaining the Predictions of Any Classifier",
+      "authors": [
+        "Marco Tulio Ribeiro",
+        "Sameer Singh",
+        "Carlos Guestrin"
+      ],
+      "year": 2016,
+      "doi": "10.1145/2939672.2939778",
+      "venue": "KDD 2016",
+      "category": "data_science_ml",
+      "abstract": "Despite widespread adoption, machine learning models remain mostly black boxes. Understanding the reasons behind predictions is, however, quite important in assessing trust, which is fundamental if one plans to take action based on a prediction, or when choosing whether to deploy a new model. Such understanding also provides insights into the model, which can be used to transform an untrustworthy model or prediction into a trustworthy one. In this work, we propose LIME, a novel explanation technique that explains the predictions of any classifier in an interpretable and faithful manner, by learning an interpretable model locally around the prediction. We also propose a method to explain models by presenting representative individual predictions and their explanations in a non-redundant way, framing the task as a submodular optimization problem. We demonstrate the flexibility of these methods by explaining different models for text (e.g. random forests) and image classification (e.g. neural networks). We show the utility of explanations via novel experiments, both simulated and with human subjects, on various scenarios that require trust: deciding if one should trust a prediction, choosing between models, improving an untrustworthy classifier, and identifying why a classifier should not be trusted.",
+      "url": "https://arxiv.org/abs/1602.04938",
+      "pdf_url": "https://arxiv.org/pdf/1602.04938.pdf",
+      "pdf_path": "research_papers/data_science_ml/1602_04938_why_should_i_trust_you_explaining_the_prediction.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/ml_engine.py"
+      ]
+    },
+    {
+      "id": "arxiv-1810.04805",
+      "title": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+      "authors": [
+        "Jacob Devlin",
+        "Ming-Wei Chang",
+        "Kenton Lee",
+        "Kristina Toutanova"
+      ],
+      "year": 2018,
+      "doi": "10.18653/v1/N19-1423",
+      "venue": "NAACL-HLT 2019",
+      "category": "nlp",
+      "abstract": "We introduce a new language representation model called BERT, which stands for Bidirectional Encoder Representations from Transformers. Unlike recent language representation models, BERT is designed to pre-train deep bidirectional representations from unlabeled text by jointly conditioning on both left and right context in all layers. As a result, the pre-trained BERT model can be fine-tuned with just one additional output layer to create state-of-the-art models for a wide range of tasks, such as question answering and language inference, without substantial task-specific architecture modifications. BERT is conceptually simple and empirically powerful. It obtains new state-of-the-art results on eleven natural language processing tasks, including pushing the GLUE score to 80.5% (7.7% point absolute improvement), MultiNLI accuracy to 86.7% (4.6% absolute improvement), SQuAD v1.1 question answering Test F1 to 93.2 (1.5 point absolute improvement) and SQuAD v2.0 Test F1 to 83.1 (5.1 point absolute improvement).",
+      "url": "https://arxiv.org/abs/1810.04805",
+      "pdf_url": "https://arxiv.org/pdf/1810.04805.pdf",
+      "pdf_path": "research_papers/nlp/1810_04805_bert_pre_training_of_deep_bidirectional_transfor.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/nlp_engine.py"
+      ]
+    },
+    {
+      "id": "arxiv-1908.10084",
+      "title": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
+      "authors": [
+        "Nils Reimers",
+        "Iryna Gurevych"
+      ],
+      "year": 2019,
+      "doi": "10.18653/v1/D19-1410",
+      "venue": "EMNLP-IJCNLP 2019",
+      "category": "nlp",
+      "abstract": "BERT (Devlin et al., 2018) and RoBERTa (Liu et al., 2019) has set a new state-of-the-art performance on sentence-pair regression tasks like semantic textual similarity (STS). However, it requires that both sentences are fed into the network, which causes a massive computational overhead: Finding the most similar pair in a collection of 10,000 sentences requires about 50 million inference computations (~65 hours) with BERT. The construction of BERT makes it unsuitable for semantic similarity search as well as for unsupervised tasks like clustering. In this publication, we present Sentence-BERT (SBERT), a modification of the pretrained BERT network that use siamese and triplet network structures to derive semantically meaningful sentence embeddings that can be compared using cosine-similarity. This reduces the effort for finding the most similar pair from 65 hours with BERT / RoBERTa to about 5 seconds with SBERT, while maintaining the accuracy from BERT. We evaluate SBERT and SRoBERTa on common STS tasks and transfer learning tasks, where it outperforms other state-of-the-art sentence embeddings methods.",
+      "url": "https://arxiv.org/abs/1908.10084",
+      "pdf_url": "https://arxiv.org/pdf/1908.10084.pdf",
+      "pdf_path": "research_papers/nlp/1908_10084_sentence_bert_sentence_embeddings_using_siamese.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/embeddings.py",
+        "services/nlp_engine.py"
+      ]
+    },
+    {
+      "id": "arxiv-1907.11692",
+      "title": "RoBERTa: A Robustly Optimized BERT Pretraining Approach",
+      "authors": [
+        "Yinhan Liu",
+        "Myle Ott",
+        "Naman Goyal",
+        "Jingfei Du",
+        "Mandar Joshi",
+        "Danqi Chen",
+        "Omer Levy",
+        "Mike Lewis",
+        "Luke Zettlemoyer",
+        "Veselin Stoyanov"
+      ],
+      "year": 2019,
+      "doi": "10.48550/arXiv.1907.11692",
+      "venue": "arXiv 2019",
+      "category": "nlp",
+      "abstract": "Language model pretraining has led to significant performance gains but careful comparison between different approaches is challenging. Training is computationally expensive, often done on private datasets of different sizes, and, as we will show, hyperparameter choices have significant impact on the final results. We present a replication study of BERT pretraining (Devlin et al., 2019) that carefully measures the impact of many key hyperparameters and training data size. We find that BERT was significantly undertrained, and can match or exceed the performance of every model published after it. Our best model achieves state-of-the-art results on GLUE, RACE and SQuAD. These results highlight the importance of previously overlooked design choices, and raise questions about the source of recently reported improvements. We release our models and code.",
+      "url": "https://arxiv.org/abs/1907.11692",
+      "pdf_url": "https://arxiv.org/pdf/1907.11692.pdf",
+      "pdf_path": "research_papers/nlp/1907_11692_roberta_a_robustly_optimized_bert_pretraining_ap.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/nlp_engine.py"
+      ]
+    },
+    {
+      "id": "arxiv-1910.01108",
+      "title": "DistilBERT, a distilled version of BERT: smaller, faster, cheaper and lighter",
+      "authors": [
+        "Victor Sanh",
+        "Lysandre Debut",
+        "Julien Chaumond",
+        "Thomas Wolf"
+      ],
+      "year": 2019,
+      "doi": "10.48550/arXiv.1910.01108",
+      "venue": "NeurIPS 2019 EMC2 Workshop",
+      "category": "nlp",
+      "abstract": "As Transfer Learning from large-scale pre-trained models becomes more prevalent in Natural Language Processing (NLP), operating these large models in on-the-edge and/or under constrained computational training or inference budgets remains challenging. In this work, we propose a method to pre-train a smaller general-purpose language representation model, called DistilBERT, which can then be fine-tuned with good performances on a wide range of tasks like its larger counterparts. While most prior work investigated the use of distillation for building task-specific models, we leverage knowledge distillation during the pre-training phase and show that it is possible to reduce the size of a BERT model by 40%, while retaining 97% of its language understanding capabilities and being 60% faster. To leverage the inductive biases learned by larger models during pre-training, we introduce a triple loss combining language modeling, distillation and cosine-distance losses. Our smaller, faster and lighter model is cheaper to pre-train and we demonstrate its capabilities for on-device computations in a proof-of-concept experiment and a comparative on-device study.",
+      "url": "https://arxiv.org/abs/1910.01108",
+      "pdf_url": "https://arxiv.org/pdf/1910.01108.pdf",
+      "pdf_path": "research_papers/nlp/1910_01108_distilbert_a_distilled_version_of_bert_smaller_f.pdf",
+      "download_status": "downloaded",
+      "verimind_modules": [
+        "services/nlp_engine.py",
+        "services/models.py"
+      ]
+    },
+    {
+      "id": "liu-2008-iforest",
+      "title": "Isolation Forest",
+      "authors": [
+        "Fei Tony Liu",
+        "Kai Ming Ting",
+        "Zhi-Hua Zhou"
+      ],
+      "year": 2008,
+      "doi": "10.1109/ICDM.2008.17",
+      "venue": "IEEE International Conference on Data Mining (ICDM 2008)",
+      "category": "data_science_ml",
+      "abstract": "Proposes Isolation Forest, an unsupervised anomaly detection algorithm that isolates anomalies directly using random recursive partitioning rather than profiling normal instances via distance or density. Achieves linear time complexity and low memory footprint, suited for large tabular datasets.",
+      "url": "https://doi.org/10.1109/ICDM.2008.17",
+      "pdf_url": null,
+      "pdf_path": null,
+      "download_status": "metadata_only_publisher_gated",
+      "verimind_modules": [
+        "services/data_engine.py"
+      ]
+    },
+    {
+      "id": "breunig-2000-lof",
+      "title": "LOF: Identifying Density-Based Local Outliers",
+      "authors": [
+        "Markus M. Breunig",
+        "Hans-Peter Kriegel",
+        "Raymond T. Ng",
+        "Jörg Sander"
+      ],
+      "year": 2000,
+      "doi": "10.1145/342009.335388",
+      "venue": "ACM SIGMOD 2000",
+      "category": "data_science_ml",
+      "abstract": "Introduces the Local Outlier Factor (LOF), assigning each data point a degree of being an outlier based on how isolated the object is relative to its local neighborhood density, rather than a binary global threshold.",
+      "url": "https://doi.org/10.1145/342009.335388",
+      "pdf_url": null,
+      "pdf_path": null,
+      "download_status": "metadata_only_publisher_gated",
+      "verimind_modules": [
+        "services/data_engine.py"
+      ]
+    },
+    {
+      "id": "vanbuuren-2011-mice",
+      "title": "mice: Multivariate Imputation by Chained Equations in R",
+      "authors": [
+        "Stef van Buuren",
+        "Karin Groothuis-Oudshoorn"
+      ],
+      "year": 2011,
+      "doi": "10.18637/jss.v045.i03",
+      "venue": "Journal of Statistical Software, Vol. 45, Issue 3",
+      "category": "data_science_ml",
+      "abstract": "Presents the multivariate imputation by chained equations (MICE / iterative imputation) methodology for handling missing values in tabular data through conditional feature-by-feature regression models.",
+      "url": "https://doi.org/10.18637/jss.v045.i03",
+      "pdf_url": "https://www.jstatsoft.org/index.php/jss/article/view/v045i03/550",
+      "pdf_path": null,
+      "download_status": "metadata_only_external_oa",
+      "verimind_modules": [
+        "services/data_engine.py",
+        "notebooks/07_missing_value_imputation.ipynb"
+      ]
+    }
+  ]
+}

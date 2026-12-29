@@ -1,11 +1,14 @@
 .env
 **/__pycache__/
 **/.pytest_cache/
+**/.pytest_tmp/
 *.pyc
 node_modules/
 dist/
 backend/data/uploads/*
 data/uploads/*
+data/derived/*
+data/chroma/*
 datasets/external/
 *.db
 .ipynb_checkpoints/

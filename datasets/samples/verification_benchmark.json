@@ -1,0 +1,64 @@
+{
+  "synthetic": true,
+  "cases": [
+    {
+      "id": "match-01",
+      "claim": "January revenue was 1200 dollars",
+      "evidence": [
+        {
+          "source": "report.pdf",
+          "page": 2,
+          "text": "January revenue was 1200 dollars."
+        }
+      ],
+      "expected": "supported"
+    },
+    {
+      "id": "conflict-01",
+      "claim": "January revenue was 1200 dollars",
+      "evidence": [
+        {
+          "source": "report.pdf",
+          "page": 2,
+          "text": "January revenue was 1200 dollars."
+        },
+        {
+          "source": "ledger.csv",
+          "sheet": "Jan",
+          "row": 3,
+          "text": "January revenue was 1250 dollars."
+        }
+      ],
+      "expected": "conflict"
+    },
+    {
+      "id": "missing-01",
+      "claim": "CEO salary was 9000 dollars",
+      "evidence": [
+        {
+          "source": "memo.txt",
+          "paragraph": 1,
+          "text": "Costs increased in February."
+        }
+      ],
+      "expected": "not_found"
+    },
+    {
+      "id": "multi-01",
+      "claim": "January revenue was 1200 dollars",
+      "evidence": [
+        {
+          "source": "report.pdf",
+          "page": 2,
+          "text": "January revenue was 1200 dollars."
+        },
+        {
+          "source": "ledger.csv",
+          "row": 3,
+          "text": "January revenue was 1200 dollars."
+        }
+      ],
+      "expected": "multiple_support"
+    }
+  ]
+}
