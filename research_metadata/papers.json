@@ -53,10 +53,7 @@
       "pdf_url": "https://arxiv.org/pdf/2002.08909.pdf",
       "pdf_path": "research_papers/rag/2002_08909_realm_retrieval_augmented_language_model_pre_tra.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/embeddings.py",
-        "services/retrieval.py"
-      ]
+      "verimind_modules": ["services/embeddings.py", "services/retrieval.py"]
     },
     {
       "id": "arxiv-2004.04906",
@@ -80,18 +77,12 @@
       "pdf_url": "https://arxiv.org/pdf/2004.04906.pdf",
       "pdf_path": "research_papers/rag/2004_04906_dense_passage_retrieval_for_open_domain_question.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/embeddings.py",
-        "services/vector_store.py"
-      ]
+      "verimind_modules": ["services/embeddings.py", "services/vector_store.py"]
     },
     {
       "id": "arxiv-2004.12832",
       "title": "ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT",
-      "authors": [
-        "Omar Khattab",
-        "Matei Zaharia"
-      ],
+      "authors": ["Omar Khattab", "Matei Zaharia"],
       "year": 2020,
       "doi": "10.1145/3397271.3401075",
       "venue": "SIGIR 2020",
@@ -101,9 +92,7 @@
       "pdf_url": "https://arxiv.org/pdf/2004.12832.pdf",
       "pdf_path": "research_papers/rag/2004_12832_colbert_efficient_and_effective_passage_search_v.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/retrieval.py"
-      ]
+      "verimind_modules": ["services/retrieval.py"]
     },
     {
       "id": "arxiv-2310.11511",
@@ -124,20 +113,12 @@
       "pdf_url": "https://arxiv.org/pdf/2310.11511.pdf",
       "pdf_path": "research_papers/rag/2310_11511_self_rag_learning_to_retrieve_generate_and_criti.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/verify.py",
-        "services/retrieval.py"
-      ]
+      "verimind_modules": ["services/verify.py", "services/retrieval.py"]
     },
     {
       "id": "arxiv-2401.15884",
       "title": "Corrective Retrieval Augmented Generation",
-      "authors": [
-        "Shi-Qi Yan",
-        "Jia-Chen Gu",
-        "Yun Zhu",
-        "Zhen-Hua Ling"
-      ],
+      "authors": ["Shi-Qi Yan", "Jia-Chen Gu", "Yun Zhu", "Zhen-Hua Ling"],
       "year": 2024,
       "doi": "10.48550/arXiv.2401.15884",
       "venue": "arXiv 2024",
@@ -147,10 +128,7 @@
       "pdf_url": "https://arxiv.org/pdf/2401.15884.pdf",
       "pdf_path": "research_papers/rag/2401_15884_corrective_retrieval_augmented_generation.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/retrieval.py",
-        "services/verify.py"
-      ]
+      "verimind_modules": ["services/retrieval.py", "services/verify.py"]
     },
     {
       "id": "arxiv-2307.03172",
@@ -173,10 +151,7 @@
       "pdf_url": "https://arxiv.org/pdf/2307.03172.pdf",
       "pdf_path": "research_papers/rag/2307_03172_lost_in_the_middle_how_language_models_use_long.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/retrieval.py",
-        "services/llm_provider.py"
-      ]
+      "verimind_modules": ["services/retrieval.py", "services/llm_provider.py"]
     },
     {
       "id": "arxiv-2309.15217",
@@ -196,10 +171,7 @@
       "pdf_url": "https://arxiv.org/pdf/2309.15217.pdf",
       "pdf_path": "research_papers/rag/2309_15217_ragas_automated_evaluation_of_retrieval_augmente.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "api/rag.py",
-        "evaluation"
-      ]
+      "verimind_modules": ["api/rag.py", "evaluation"]
     },
     {
       "id": "arxiv-1912.13318",
@@ -221,10 +193,7 @@
       "pdf_url": "https://arxiv.org/pdf/1912.13318.pdf",
       "pdf_path": "research_papers/document_ai_ocr/1912_13318_layoutlm_pre_training_of_text_and_layout_for_doc.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/process.py",
-        "services/vision.py"
-      ]
+      "verimind_modules": ["services/process.py", "services/vision.py"]
     },
     {
       "id": "arxiv-2012.14740",
@@ -252,10 +221,7 @@
       "pdf_url": "https://arxiv.org/pdf/2012.14740.pdf",
       "pdf_path": "research_papers/document_ai_ocr/2012_14740_layoutlmv2_multi_modal_pre_training_for_visually.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/process.py",
-        "services/vision.py"
-      ]
+      "verimind_modules": ["services/process.py", "services/vision.py"]
     },
     {
       "id": "arxiv-2204.08387",
@@ -276,10 +242,7 @@
       "pdf_url": "https://arxiv.org/pdf/2204.08387.pdf",
       "pdf_path": "research_papers/document_ai_ocr/2204_08387_layoutlmv3_pre_training_for_document_ai_with_uni.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/process.py",
-        "services/chunking.py"
-      ]
+      "verimind_modules": ["services/process.py", "services/chunking.py"]
     },
     {
       "id": "arxiv-2111.15664",
@@ -305,9 +268,7 @@
       "pdf_url": "https://arxiv.org/pdf/2111.15664.pdf",
       "pdf_path": "research_papers/document_ai_ocr/2111_15664_ocr_free_document_understanding_transformer.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/vision.py"
-      ]
+      "verimind_modules": ["services/vision.py"]
     },
     {
       "id": "arxiv-2106.11539",
@@ -328,9 +289,7 @@
       "pdf_url": "https://arxiv.org/pdf/2106.11539.pdf",
       "pdf_path": "research_papers/document_ai_ocr/2106_11539_docformer_end_to_end_transformer_for_document_un.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/process.py"
-      ]
+      "verimind_modules": ["services/process.py"]
     },
     {
       "id": "arxiv-2109.10282",
@@ -355,9 +314,7 @@
       "pdf_url": "https://arxiv.org/pdf/2109.10282.pdf",
       "pdf_path": "research_papers/document_ai_ocr/2109_10282_trocr_transformer_based_optical_character_recogn.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/vision.py"
-      ]
+      "verimind_modules": ["services/vision.py"]
     },
     {
       "id": "arxiv-1803.05355",
@@ -377,9 +334,7 @@
       "pdf_url": "https://arxiv.org/pdf/1803.05355.pdf",
       "pdf_path": "research_papers/fact_verification/1803_05355_fever_a_large_scale_dataset_for_fact_extraction.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/verify.py"
-      ]
+      "verimind_modules": ["services/verify.py"]
     },
     {
       "id": "arxiv-2004.14974",
@@ -402,10 +357,7 @@
       "pdf_url": "https://arxiv.org/pdf/2004.14974.pdf",
       "pdf_path": "research_papers/fact_verification/2004_14974_fact_or_fiction_verifying_scientific_claims.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/verify.py",
-        "api/rag.py"
-      ]
+      "verimind_modules": ["services/verify.py", "api/rag.py"]
     },
     {
       "id": "arxiv-1809.09600",
@@ -428,10 +380,7 @@
       "pdf_url": "https://arxiv.org/pdf/1809.09600.pdf",
       "pdf_path": "research_papers/fact_verification/1809_09600_hotpotqa_a_dataset_for_diverse_explainable_multi.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/retrieval.py",
-        "services/verify.py"
-      ]
+      "verimind_modules": ["services/retrieval.py", "services/verify.py"]
     },
     {
       "id": "arxiv-1909.03242",
@@ -454,18 +403,12 @@
       "pdf_url": "https://arxiv.org/pdf/1909.03242.pdf",
       "pdf_path": "research_papers/fact_verification/1909_03242_multifc_a_real_world_multi_domain_dataset_for_ev.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/verify.py"
-      ]
+      "verimind_modules": ["services/verify.py"]
     },
     {
       "id": "arxiv-2305.13117",
       "title": "AVeriTeC: A Dataset for Real-world Claim Verification with Evidence from the Web",
-      "authors": [
-        "Michael Schlichtkrull",
-        "Zhijiang Guo",
-        "Andreas Vlachos"
-      ],
+      "authors": ["Michael Schlichtkrull", "Zhijiang Guo", "Andreas Vlachos"],
       "year": 2023,
       "doi": "10.48550/arXiv.2305.13117",
       "venue": "NeurIPS 2023 Datasets & Benchmarks",
@@ -475,9 +418,7 @@
       "pdf_url": "https://arxiv.org/pdf/2305.13117.pdf",
       "pdf_path": "research_papers/fact_verification/2305_13117_averitec_a_dataset_for_real_world_claim_verifica.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/verify.py"
-      ]
+      "verimind_modules": ["services/verify.py"]
     },
     {
       "id": "arxiv-2203.10244",
@@ -521,9 +462,7 @@
       "pdf_url": "https://arxiv.org/pdf/1909.00997.pdf",
       "pdf_path": "research_papers/chart_table/1909_00997_plotqa_reasoning_over_scientific_plots.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/vision.py"
-      ]
+      "verimind_modules": ["services/vision.py"]
     },
     {
       "id": "arxiv-2109.00122",
@@ -577,10 +516,7 @@
       "pdf_url": "https://arxiv.org/pdf/2105.07624.pdf",
       "pdf_path": "research_papers/chart_table/2105_07624_tat_qa_a_question_answering_benchmark_on_a_hybri.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/process.py",
-        "services/data_engine.py"
-      ]
+      "verimind_modules": ["services/process.py", "services/data_engine.py"]
     },
     {
       "id": "arxiv-2004.02349",
@@ -601,18 +537,12 @@
       "pdf_url": "https://arxiv.org/pdf/2004.02349.pdf",
       "pdf_path": "research_papers/chart_table/2004_02349_tapas_weakly_supervised_table_parsing_via_pre_tr.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/data_engine.py"
-      ]
+      "verimind_modules": ["services/data_engine.py"]
     },
     {
       "id": "arxiv-2110.00061",
       "title": "PubTables-1M: Towards comprehensive table extraction from unstructured documents",
-      "authors": [
-        "Brandon Smock",
-        "Rohith Pesala",
-        "Robin Abraham"
-      ],
+      "authors": ["Brandon Smock", "Rohith Pesala", "Robin Abraham"],
       "year": 2021,
       "doi": "10.1109/CVPR52688.2022.00459",
       "venue": "CVPR 2022",
@@ -622,17 +552,12 @@
       "pdf_url": "https://arxiv.org/pdf/2110.00061.pdf",
       "pdf_path": "research_papers/chart_table/2110_00061_pubtables_1m_towards_comprehensive_table_extract.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/process.py"
-      ]
+      "verimind_modules": ["services/process.py"]
     },
     {
       "id": "arxiv-1705.07874",
       "title": "A Unified Approach to Interpreting Model Predictions",
-      "authors": [
-        "Scott Lundberg",
-        "Su-In Lee"
-      ],
+      "authors": ["Scott Lundberg", "Su-In Lee"],
       "year": 2017,
       "doi": "10.48550/arXiv.1705.07874",
       "venue": "NeurIPS 2017",
@@ -642,18 +567,12 @@
       "pdf_url": "https://arxiv.org/pdf/1705.07874.pdf",
       "pdf_path": "research_papers/data_science_ml/1705_07874_a_unified_approach_to_interpreting_model_predict.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/ml_engine.py"
-      ]
+      "verimind_modules": ["services/ml_engine.py"]
     },
     {
       "id": "arxiv-1602.04938",
       "title": "\"Why Should I Trust You?\": Explaining the Predictions of Any Classifier",
-      "authors": [
-        "Marco Tulio Ribeiro",
-        "Sameer Singh",
-        "Carlos Guestrin"
-      ],
+      "authors": ["Marco Tulio Ribeiro", "Sameer Singh", "Carlos Guestrin"],
       "year": 2016,
       "doi": "10.1145/2939672.2939778",
       "venue": "KDD 2016",
@@ -663,9 +582,7 @@
       "pdf_url": "https://arxiv.org/pdf/1602.04938.pdf",
       "pdf_path": "research_papers/data_science_ml/1602_04938_why_should_i_trust_you_explaining_the_prediction.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/ml_engine.py"
-      ]
+      "verimind_modules": ["services/ml_engine.py"]
     },
     {
       "id": "arxiv-1810.04805",
@@ -685,17 +602,12 @@
       "pdf_url": "https://arxiv.org/pdf/1810.04805.pdf",
       "pdf_path": "research_papers/nlp/1810_04805_bert_pre_training_of_deep_bidirectional_transfor.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/nlp_engine.py"
-      ]
+      "verimind_modules": ["services/nlp_engine.py"]
     },
     {
       "id": "arxiv-1908.10084",
       "title": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
-      "authors": [
-        "Nils Reimers",
-        "Iryna Gurevych"
-      ],
+      "authors": ["Nils Reimers", "Iryna Gurevych"],
       "year": 2019,
       "doi": "10.18653/v1/D19-1410",
       "venue": "EMNLP-IJCNLP 2019",
@@ -705,10 +617,7 @@
       "pdf_url": "https://arxiv.org/pdf/1908.10084.pdf",
       "pdf_path": "research_papers/nlp/1908_10084_sentence_bert_sentence_embeddings_using_siamese.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/embeddings.py",
-        "services/nlp_engine.py"
-      ]
+      "verimind_modules": ["services/embeddings.py", "services/nlp_engine.py"]
     },
     {
       "id": "arxiv-1907.11692",
@@ -734,9 +643,7 @@
       "pdf_url": "https://arxiv.org/pdf/1907.11692.pdf",
       "pdf_path": "research_papers/nlp/1907_11692_roberta_a_robustly_optimized_bert_pretraining_ap.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/nlp_engine.py"
-      ]
+      "verimind_modules": ["services/nlp_engine.py"]
     },
     {
       "id": "arxiv-1910.01108",
@@ -756,19 +663,12 @@
       "pdf_url": "https://arxiv.org/pdf/1910.01108.pdf",
       "pdf_path": "research_papers/nlp/1910_01108_distilbert_a_distilled_version_of_bert_smaller_f.pdf",
       "download_status": "downloaded",
-      "verimind_modules": [
-        "services/nlp_engine.py",
-        "services/models.py"
-      ]
+      "verimind_modules": ["services/nlp_engine.py", "services/models.py"]
     },
     {
       "id": "liu-2008-iforest",
       "title": "Isolation Forest",
-      "authors": [
-        "Fei Tony Liu",
-        "Kai Ming Ting",
-        "Zhi-Hua Zhou"
-      ],
+      "authors": ["Fei Tony Liu", "Kai Ming Ting", "Zhi-Hua Zhou"],
       "year": 2008,
       "doi": "10.1109/ICDM.2008.17",
       "venue": "IEEE International Conference on Data Mining (ICDM 2008)",
@@ -778,9 +678,7 @@
       "pdf_url": null,
       "pdf_path": null,
       "download_status": "metadata_only_publisher_gated",
-      "verimind_modules": [
-        "services/data_engine.py"
-      ]
+      "verimind_modules": ["services/data_engine.py"]
     },
     {
       "id": "breunig-2000-lof",
@@ -800,17 +698,12 @@
       "pdf_url": null,
       "pdf_path": null,
       "download_status": "metadata_only_publisher_gated",
-      "verimind_modules": [
-        "services/data_engine.py"
-      ]
+      "verimind_modules": ["services/data_engine.py"]
     },
     {
       "id": "vanbuuren-2011-mice",
       "title": "mice: Multivariate Imputation by Chained Equations in R",
-      "authors": [
-        "Stef van Buuren",
-        "Karin Groothuis-Oudshoorn"
-      ],
+      "authors": ["Stef van Buuren", "Karin Groothuis-Oudshoorn"],
       "year": 2011,
       "doi": "10.18637/jss.v045.i03",
       "venue": "Journal of Statistical Software, Vol. 45, Issue 3",

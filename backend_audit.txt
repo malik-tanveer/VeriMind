@@ -1,0 +1,3676 @@
+
+
+========== D:\VeriMind\backend\app\main.py ==========
+
+"""VeriMind API — Persistent, evidence-first document intelligence & data verification backend."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.database import check_db_health, get_db, init_db
+from app.core.logging import logger, record_activity
+from app.core.models import (
+    ActivityLog,
+    Chunk,
+    CleaningStep,
+    DatasetVersion,
+    Document,
+    MLRun,
+    QueryLog,
+    Workspace,
+)
+from app.core.security import build_safe_storage_path, safe_error_detail, validate_upload
+from app.services.data_lab import (
+    TABULAR_EXTENSIONS,
+    apply_cleaning_step,
+    export_sanitized_csv,
+    get_active_dataset_path,
+    get_dataset_preview,
+    load_dataframe,
+    serialize_ml_run,
+    train_sklearn_model,
+)
+from app.services.llm_provider import generate_grounded_answer, get_provider_status
+from app.services.models import entities, semantic_retrieve, sentiment
+from app.services.nlp_lab import extract_entities_regex, extract_keywords
+from app.services.process import build_chunks_from_refs, extract_document
+from app.services.research import profile_frame, retrieve
+from app.services.research_catalog import list_notebooks, list_research_papers, resolve_paper_pdf
+from app.services.vector_store import get_vector_store
+from app.services.verify import verify as unified_verify
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    settings.upload_path.mkdir(parents=True, exist_ok=True)
+    settings.derived_path.mkdir(parents=True, exist_ok=True)
+    yield
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version=settings.app_version,
+    description="Evidence-first multi-modal document intelligence and data verification platform.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
+)
+
+
+# ---------------------------------------------------------------------------
+# Request Schemas
+# ---------------------------------------------------------------------------
+class WorkspaceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1000)
+
+
+class QuestionIn(BaseModel):
+    question: str = Field(min_length=2, max_length=2000)
+    semantic: bool = False
+    top_k: int = Field(default=5, ge=1, le=20)
+    synthesize: bool = False
+    provider: str | None = None
+
+
+class ClaimIn(BaseModel):
+    claim: str = Field(min_length=2, max_length=2000)
+
+
+class TextIn(BaseModel):
+    texts: list[str] = Field(min_length=1, max_length=100)
+
+
+class CleanStepIn(BaseModel):
+    operation: str = Field(min_length=2, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class TrainModelIn(BaseModel):
+    task_type: str = Field(pattern="^(classification|regression|clustering)$")
+    algorithm: str = Field(min_length=2, max_length=64)
+    target_col: str | None = None
+    feature_cols: list[str] = Field(min_length=1)
+    test_size: float = Field(default=0.25, ge=0.15, le=0.45)
+    n_clusters: int = Field(default=3, ge=2, le=12)
+
+
+class KeywordsIn(BaseModel):
+    text: str = Field(min_length=1, max_length=25000)
+    top_k: int = Field(default=15, ge=1, le=50)
+
+
+# ---------------------------------------------------------------------------
+# Helpers & Safe Serializers (never leak filesystem paths or full raw text)
+# ---------------------------------------------------------------------------
+def _get_workspace_or_404(db: Session, workspace_id: str) -> Workspace:
+    ws = db.get(Workspace, workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail="Workspace not found")
+    return ws
+
+
+def _serialize_workspace(db: Session, ws: Workspace) -> dict[str, Any]:
+    doc_count = db.scalar(select(func.count(Document.id)).where(Document.workspace_id == ws.id)) or 0
+    chunk_count = db.scalar(select(func.count(Chunk.id)).where(Chunk.workspace_id == ws.id)) or 0
+    return {
+        "id": ws.id,
+        "name": ws.name,
+        "description": ws.description,
+        "document_count": int(doc_count),
+        "chunk_count": int(chunk_count),
+        "created_at": ws.created_at.isoformat() if ws.created_at else None,
+    }
+
+
+def _serialize_document(doc: Document, include_chunks: bool = False) -> dict[str, Any]:
+    meta = {}
+    try:
+        meta = json.loads(doc.metadata_json or "{}")
+    except json.JSONDecodeError:
+        meta = {}
+    payload: dict[str, Any] = {
+        "id": doc.id,
+        "document_id": doc.id,
+        "workspace_id": doc.workspace_id,
+        "filename": doc.filename,
+        "file_ext": doc.file_ext,
+        "mime_type": doc.mime_type,
+        "file_size": doc.file_size,
+        "doc_type": doc.doc_type,
+        "status": doc.status,
+        "page_count": doc.page_count,
+        "characters": doc.char_count,
+        "chunk_count": doc.chunk_count,
+        "evidence_count": doc.chunk_count,
+        "ocr_used": doc.ocr_used,
+        "metadata": meta,
+        "error_message": doc.error_message,
+        "created_at": doc.created_at.isoformat() if doc.created_at else None,
+    }
+    if include_chunks:
+        payload["evidence"] = [_serialize_chunk(c, doc.filename) for c in doc.chunks]
+    return payload
+
+
+def _serialize_chunk(c: Chunk, filename: str) -> dict[str, Any]:
+    rec: dict[str, Any] = {
+        "id": c.id,
+        "document_id": c.document_id,
+        "filename": filename,
+        "source": filename,
+        "chunk_index": c.chunk_index,
+        "text": c.text,
+        "content_type": c.content_type,
+    }
+    if c.page is not None:
+        rec["page"] = c.page
+    if c.sheet:
+        rec["sheet"] = c.sheet
+    if c.row_start is not None:
+        rec["row"] = c.row_start
+        rec["row_start"] = c.row_start
+    if c.row_end is not None:
+        rec["row_end"] = c.row_end
+    if c.section:
+        rec["section"] = c.section
+    if c.ocr_confidence is not None:
+        rec["extraction_confidence"] = c.ocr_confidence
+    return rec
+
+
+def _workspace_records(db: Session, workspace_id: str) -> list[dict[str, Any]]:
+    rows = db.execute(
+        select(Chunk, Document.filename)
+        .join(Document, Chunk.document_id == Document.id)
+        .where(Chunk.workspace_id == workspace_id)
+        .order_by(Chunk.document_id, Chunk.chunk_index)
+    ).all()
+    return [_serialize_chunk(chunk, filename) for chunk, filename in rows]
+
+
+def _format_context_for_llm(hits: list[dict[str, Any]]) -> str:
+    blocks = []
+    for idx, h in enumerate(hits, 1):
+        loc_parts = [str(h.get("filename") or h.get("source") or "unknown")]
+        if h.get("page") is not None:
+            loc_parts.append(f"p.{h['page']}")
+        if h.get("sheet"):
+            loc_parts.append(str(h["sheet"]))
+        if h.get("row") is not None:
+            loc_parts.append(f"row {h['row']}")
+        blocks.append(f"[{idx}] ({', '.join(loc_parts)})\n{h.get('text', '')}")
+    return "\n\n".join(blocks)
+
+
+# ---------------------------------------------------------------------------
+# Health, System Status & Activity
+# ---------------------------------------------------------------------------
+@app.get("/health")
+def health(db: Session = Depends(get_db)):
+    ws_count = db.scalar(select(func.count(Workspace.id))) or 0
+    doc_count = db.scalar(select(func.count(Document.id))) or 0
+    db_info = check_db_health()
+    return {
+        "status": "ok" if db_info["status"] == "ok" else "degraded",
+        "mode": "local_persistent",
+        "version": settings.app_version,
+        "workspace_count": int(ws_count),
+        "document_count": int(doc_count),
+        "database": db_info,
+    }
+
+
+@app.get("/api/system/status")
+def system_status(db: Session = Depends(get_db)):
+    ws_count = db.scalar(select(func.count(Workspace.id))) or 0
+    doc_count = db.scalar(select(func.count(Document.id))) or 0
+    chunk_count = db.scalar(select(func.count(Chunk.id))) or 0
+    query_count = db.scalar(select(func.count(QueryLog.id))) or 0
+    vdb_health = get_vector_store().health()
+    flags = settings.provider_flags()
+    return {
+        "api": {"status": "ok", "version": settings.app_version},
+        "database": check_db_health(),
+        "vector_store": vdb_health,
+        "pinecone_adapter": {
+            "configured": flags["pinecone_configured"],
+            "sdk_installed": importlib.util.find_spec("pinecone") is not None,
+            "active": settings.vector_db_provider.lower() == "pinecone" and flags["pinecone_configured"],
+        },
+        "embeddings": {
+            "model": settings.verimind_embed_model,
+            "package_installed": importlib.util.find_spec("sentence_transformers") is not None,
+        },
+        "llm_providers": get_provider_status(),
+        "document_pipeline": {
+            "pymupdf": importlib.util.find_spec("fitz") is not None,
+            "python_docx": importlib.util.find_spec("docx") is not None,
+            "xlrd": importlib.util.find_spec("xlrd") is not None,
+            "openpyxl": importlib.util.find_spec("openpyxl") is not None,
+            "pytesseract": importlib.util.find_spec("pytesseract") is not None,
+        },
+        "nlp_packages": {
+            "transformers": importlib.util.find_spec("transformers") is not None,
+            "spacy": importlib.util.find_spec("spacy") is not None,
+        },
+        "security": {
+            "secret_key_configured": flags["secret_key_configured"],
+            "max_upload_mb": settings.max_upload_bytes // (1024 * 1024),
+        },
+        "counts": {
+            "workspaces": int(ws_count),
+            "documents": int(doc_count),
+            "chunks": int(chunk_count),
+            "queries": int(query_count),
+        },
+    }
+
+
+@app.get("/api/system/activity")
+def system_activity(workspace_id: str | None = None, limit: int = 50, db: Session = Depends(get_db)):
+    stmt = select(ActivityLog).order_by(ActivityLog.created_at.desc()).limit(min(max(1, limit), 200))
+    if workspace_id:
+        stmt = stmt.where(ActivityLog.workspace_id == workspace_id)
+    rows = db.scalars(stmt).all()
+    return [
+        {
+            "id": r.id,
+            "workspace_id": r.workspace_id,
+            "event_type": r.event_type,
+            "entity_type": r.entity_type,
+            "entity_id": r.entity_id,
+            "message": r.message,
+            "level": r.level,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Workspaces (persistent SQLite, zero raw document/path leaks)
+# ---------------------------------------------------------------------------
+@app.post("/api/workspaces", status_code=201)
+def create_workspace(data: WorkspaceIn, db: Session = Depends(get_db)):
+    ws = Workspace(name=data.name.strip(), description=data.description.strip())
+    db.add(ws)
+    db.commit()
+    db.refresh(ws)
+    record_activity(
+        db,
+        event_type="workspace_created",
+        workspace_id=ws.id,
+        entity_type="workspace",
+        entity_id=ws.id,
+        message=f"Created workspace '{ws.name}'",
+    )
+    return _serialize_workspace(db, ws)
+
+
+@app.get("/api/workspaces")
+def list_workspaces(db: Session = Depends(get_db)):
+    spaces = db.scalars(select(Workspace).order_by(Workspace.created_at.desc())).all()
+    return [_serialize_workspace(db, ws) for ws in spaces]
+
+
+@app.delete("/api/workspaces/{workspace_id}")
+def delete_workspace(workspace_id: str, db: Session = Depends(get_db)):
+    ws = _get_workspace_or_404(db, workspace_id)
+    vdb = get_vector_store()
+    for doc in ws.documents:
+        try:
+            Path(doc.storage_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            vdb.delete_document(workspace_id, doc.id)
+        except Exception:
+            pass
+    name = ws.name
+    db.delete(ws)
+    db.commit()
+    record_activity(db, event_type="workspace_deleted", entity_type="workspace", entity_id=workspace_id, message=f"Deleted workspace '{name}'")
+    return {"deleted": True, "workspace_id": workspace_id}
+
+
+# ---------------------------------------------------------------------------
+# Documents (validated upload, threadpool extraction, chunk persistence)
+# ---------------------------------------------------------------------------
+@app.post("/api/workspaces/{workspace_id}/documents")
+async def upload(workspace_id: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    raw = await file.read(settings.max_upload_bytes + 1)
+    try:
+        safe_name, ext = validate_upload(file.filename, raw, settings.max_upload_bytes)
+    except ValueError as exc:
+        msg = str(exc)
+        status_code = 413 if "limit" in msg.lower() else 415
+        raise HTTPException(status_code=status_code, detail=msg) from exc
+
+    try:
+        doc_id, dest = build_safe_storage_path(settings.upload_path, workspace_id, ext)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(exc)) from exc
+
+    dest.write_bytes(raw)
+    try:
+        text, refs, doc_meta = await run_in_threadpool(extract_document, dest, safe_name)
+        chunk_dicts = build_chunks_from_refs(
+            refs,
+            chunk_size=settings.chunk_size_words,
+            overlap=settings.chunk_overlap_words,
+        )
+    except Exception as exc:
+        dest.unlink(missing_ok=True)
+        raise HTTPException(status_code=422, detail=safe_error_detail(exc, "Document extraction failed.")) from exc
+
+    doc = Document(
+        id=doc_id,
+        workspace_id=workspace_id,
+        filename=safe_name,
+        file_ext=ext,
+        mime_type=file.content_type or "application/octet-stream",
+        file_size=len(raw),
+        storage_path=str(dest),
+        doc_type=str(doc_meta.get("doc_type", "unknown")),
+        status="ready",
+        page_count=doc_meta.get("page_count"),
+        char_count=len(text),
+        chunk_count=len(chunk_dicts),
+        ocr_used=bool(doc_meta.get("ocr_used", False)),
+        metadata_json=json.dumps(doc_meta),
+    )
+    db.add(doc)
+    chunk_rows = []
+    for cd in chunk_dicts:
+        chunk_rows.append(
+            Chunk(
+                document_id=doc_id,
+                workspace_id=workspace_id,
+                chunk_index=cd["chunk_index"],
+                text=cd["text"],
+                page=cd.get("page"),
+                sheet=cd.get("sheet"),
+                row_start=cd.get("row_start"),
+                row_end=cd.get("row_end"),
+                section=cd.get("section"),
+                content_type=cd.get("content_type", "text"),
+                ocr_confidence=cd.get("ocr_confidence"),
+            )
+        )
+    db.add_all(chunk_rows)
+    db.commit()
+    db.refresh(doc)
+
+    record_activity(
+        db,
+        event_type="document_uploaded",
+        workspace_id=workspace_id,
+        entity_type="document",
+        entity_id=doc.id,
+        message=f"Uploaded '{safe_name}' ({len(chunk_rows)} chunks)",
+    )
+    return {
+        "document_id": doc.id,
+        "filename": doc.filename,
+        "doc_type": doc.doc_type,
+        "file_size": doc.file_size,
+        "characters": doc.char_count,
+        "evidence_count": len(chunk_rows),
+        "chunk_count": len(chunk_rows),
+        "metadata": doc_meta,
+        "evidence": [_serialize_chunk(c, doc.filename) for c in chunk_rows],
+    }
+
+
+@app.get("/api/workspaces/{workspace_id}/documents")
+def list_documents(workspace_id: str, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    docs = db.scalars(
+        select(Document).where(Document.workspace_id == workspace_id).order_by(Document.created_at.desc())
+    ).all()
+    return [_serialize_document(d, include_chunks=False) for d in docs]
+
+
+@app.get("/api/workspaces/{workspace_id}/documents/{document_id}")
+def get_document_detail(workspace_id: str, document_id: str, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    doc = db.scalar(select(Document).where(Document.id == document_id, Document.workspace_id == workspace_id))
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return _serialize_document(doc, include_chunks=True)
+
+
+@app.delete("/api/workspaces/{workspace_id}/documents/{document_id}")
+def delete_document(workspace_id: str, document_id: str, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    doc = db.scalar(select(Document).where(Document.id == document_id, Document.workspace_id == workspace_id))
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        Path(doc.storage_path).unlink(missing_ok=True)
+    except OSError:
+        pass
+    try:
+        get_vector_store().delete_document(workspace_id, document_id)
+    except Exception as exc:
+        logger.warning("Vector delete warning for %s: %s", document_id, type(exc).__name__)
+    filename = doc.filename
+    db.delete(doc)
+    db.commit()
+    record_activity(
+        db,
+        event_type="document_deleted",
+        workspace_id=workspace_id,
+        entity_type="document",
+        entity_id=document_id,
+        message=f"Deleted '{filename}'",
+    )
+    return {"deleted": True, "document_id": document_id}
+
+
+# ---------------------------------------------------------------------------
+# Ask & Verify (Evidence-First)
+# ---------------------------------------------------------------------------
+@app.post("/api/workspaces/{workspace_id}/ask")
+def ask(workspace_id: str, data: QuestionIn, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    t0 = time.perf_counter()
+    records = _workspace_records(db, workspace_id)
+    try:
+        hits = (
+            semantic_retrieve(data.question, records, data.top_k)
+            if data.semantic
+            else retrieve(data.question, records, data.top_k)
+        )
+    except (ImportError, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail=safe_error_detail(exc)) from exc
+
+    method = "sentence-transformer cosine" if data.semantic else "sparse lexical cosine baseline"
+    if not hits:
+        answer_text = "Not Found in Uploaded Sources."
+        provider_used = "extractive"
+        fallback_used = False
+        provider_errors: list[str] = []
+    elif data.synthesize:
+        extractive = "Evidence candidates found. Review the cited source passages."
+        prompt = f"Question: {data.question}\n\nSources:\n{_format_context_for_llm(hits)}"
+        llm_res = generate_grounded_answer(
+            prompt,
+            extractive,
+            preferred_provider=data.provider,
+        )
+        answer_text = llm_res.text
+        provider_used = llm_res.provider
+        fallback_used = llm_res.fallback_used
+        provider_errors = llm_res.errors
+    else:
+        answer_text = "Evidence candidates found. Review the cited source passages."
+        provider_used = "extractive"
+        fallback_used = False
+        provider_errors = []
+
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    db.add(
+        QueryLog(
+            workspace_id=workspace_id,
+            mode="ask",
+            query_text=data.question,
+            method=method,
+            provider=provider_used,
+            hit_count=len(hits),
+            status="found" if hits else "not_found",
+            latency_ms=latency_ms,
+        )
+    )
+    db.commit()
+    return {
+        "answer": answer_text,
+        "found": bool(hits),
+        "evidence": hits,
+        "method": method,
+        "provider": provider_used,
+        "fallback_used": fallback_used,
+        "provider_errors": provider_errors,
+        "latency_ms": latency_ms,
+    }
+
+
+@app.post("/api/workspaces/{workspace_id}/verify")
+def verify_endpoint(workspace_id: str, data: ClaimIn, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    t0 = time.perf_counter()
+    records = _workspace_records(db, workspace_id)
+    result = unified_verify(data.claim, records)
+    latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    db.add(
+        QueryLog(
+            workspace_id=workspace_id,
+            mode="verify",
+            query_text=data.claim,
+            method=result["method"],
+            provider="unified_verifier",
+            hit_count=len(result["evidence"]),
+            status=result["status"],
+            latency_ms=latency_ms,
+        )
+    )
+    db.commit()
+    result["latency_ms"] = latency_ms
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Basic Dataset Profiling (kept compatible; Stage 7 expands into Data Engine)
+# ---------------------------------------------------------------------------
+@app.get("/api/workspaces/{workspace_id}/profile/{document_id}")
+def profile(workspace_id: str, document_id: str, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    doc = db.scalar(select(Document).where(Document.id == document_id, Document.workspace_id == workspace_id))
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    path = Path(doc.storage_path)
+    if path.suffix.lower() == ".csv":
+        frame = pd.read_csv(path)
+    elif path.suffix.lower() == ".xlsx":
+        frame = pd.read_excel(path, engine="openpyxl")
+    elif path.suffix.lower() == ".xls":
+        try:
+            frame = pd.read_excel(path, engine="xlrd")
+        except ImportError as exc:
+            raise HTTPException(status_code=503, detail="XLS profiling requires xlrd.") from exc
+    else:
+        raise HTTPException(status_code=415, detail="Profiling is supported for CSV, XLSX, and XLS")
+    return profile_frame(frame)
+
+
+# ---------------------------------------------------------------------------
+# Optional NLP Endpoints (kept compatible; Stage 9 expands into NLP Lab)
+# ---------------------------------------------------------------------------
+@app.post("/api/sentiment")
+def analyze_sentiment(data: TextIn):
+    try:
+        return {"model": settings.verimind_sentiment_model, "results": sentiment(data.texts)}
+    except (ImportError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=f"Sentiment model unavailable: {safe_error_detail(exc)}") from exc
+
+
+@app.post("/api/ner")
+def analyze_ner(data: ClaimIn):
+    try:
+        return {"entities": entities(data.claim)}
+    except (ImportError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=503, detail=safe_error_detail(exc)) from exc
+
+
+@app.post("/api/nlp/keywords")
+def nlp_keywords(data: KeywordsIn):
+    return {
+        "method": "statistical_frequency",
+        "keywords": extract_keywords(data.text, top_k=data.top_k),
+    }
+
+
+@app.post("/api/nlp/regex-ner")
+def nlp_regex_ner(data: ClaimIn):
+    return {
+        "method": "regex_heuristic",
+        "note": "Deterministic pattern matching — not a neural NER model.",
+        "entities": extract_entities_regex(data.claim),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Document File Streaming (for Document Lab split-screen viewer)
+# ---------------------------------------------------------------------------
+@app.get("/api/workspaces/{workspace_id}/documents/{document_id}/file")
+def get_document_file(workspace_id: str, document_id: str, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    doc = db.scalar(select(Document).where(Document.id == document_id, Document.workspace_id == workspace_id))
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    target = Path(doc.storage_path).resolve()
+    upload_root = settings.upload_path.resolve()
+    if upload_root not in target.parents or not target.is_file():
+        raise HTTPException(status_code=404, detail="Stored file not found")
+    media_type = doc.mime_type or "application/octet-stream"
+    if doc.file_ext.lower() == ".pdf":
+        media_type = "application/pdf"
+    elif doc.file_ext.lower() == ".txt":
+        media_type = "text/plain; charset=utf-8"
+    return FileResponse(path=target, media_type=media_type, filename=doc.filename)
+
+
+# ---------------------------------------------------------------------------
+# Data Lab: Preview, Cleaning, Version History, Sanitized Export & ML Training
+# ---------------------------------------------------------------------------
+def _get_tabular_doc(db: Session, workspace_id: str, document_id: str) -> Document:
+    _get_workspace_or_404(db, workspace_id)
+    doc = db.scalar(select(Document).where(Document.id == document_id, Document.workspace_id == workspace_id))
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if doc.file_ext.lower() not in TABULAR_EXTENSIONS:
+        raise HTTPException(status_code=415, detail="Data Lab supports CSV, XLSX, and XLS files.")
+    return doc
+
+
+@app.get("/api/workspaces/{workspace_id}/datasets/{document_id}/preview")
+def dataset_preview(
+    workspace_id: str,
+    document_id: str,
+    limit: int = 50,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+):
+    doc = _get_tabular_doc(db, workspace_id, document_id)
+    path, version_num = get_active_dataset_path(db, doc)
+    try:
+        df = load_dataframe(path)
+        return get_dataset_preview(
+            df,
+            version_num=version_num,
+            limit=min(max(1, limit), 200),
+            offset=max(0, offset),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=safe_error_detail(exc, "Could not read dataset.")) from exc
+
+
+@app.get("/api/workspaces/{workspace_id}/datasets/{document_id}/history")
+def dataset_history(workspace_id: str, document_id: str, db: Session = Depends(get_db)):
+    doc = _get_tabular_doc(db, workspace_id, document_id)
+    versions = db.scalars(
+        select(DatasetVersion)
+        .where(DatasetVersion.document_id == doc.id)
+        .order_by(desc(DatasetVersion.version_num))
+    ).all()
+    steps = db.scalars(
+        select(CleaningStep)
+        .where(CleaningStep.document_id == doc.id)
+        .order_by(desc(CleaningStep.applied_at))
+    ).all()
+    return {
+        "versions": [
+            {
+                "id": v.id,
+                "version_num": v.version_num,
+                "rows": v.row_count,
+                "columns": v.col_count,
+                "quality_score": v.quality_score,
+                "created_at": v.created_at.isoformat() if v.created_at else None,
+            }
+            for v in versions
+        ],
+        "steps": [
+            {
+                "id": s.id,
+                "version_id": s.version_id,
+                "operation": s.operation,
+                "summary": s.summary,
+                "affected_rows": s.affected_rows,
+                "affected_cols": json.loads(s.affected_cols or "[]"),
+                "applied_at": s.applied_at.isoformat() if s.applied_at else None,
+            }
+            for s in steps
+        ],
+    }
+
+
+@app.post("/api/workspaces/{workspace_id}/datasets/{document_id}/clean")
+async def dataset_clean(
+    workspace_id: str,
+    document_id: str,
+    data: CleanStepIn,
+    db: Session = Depends(get_db),
+):
+    doc = _get_tabular_doc(db, workspace_id, document_id)
+    try:
+        result = await run_in_threadpool(
+            apply_cleaning_step,
+            db,
+            doc,
+            settings.derived_path,
+            data.operation,
+            data.params,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=safe_error_detail(exc, "Cleaning operation failed.")) from exc
+    record_activity(
+        db,
+        event_type="dataset_cleaned",
+        workspace_id=workspace_id,
+        entity_type="document",
+        entity_id=document_id,
+        message=f"Applied '{data.operation}' to '{doc.filename}' (v{result['version']['version_num']})",
+    )
+    return result
+
+
+@app.get("/api/workspaces/{workspace_id}/datasets/{document_id}/export")
+def dataset_export(workspace_id: str, document_id: str, db: Session = Depends(get_db)):
+    doc = _get_tabular_doc(db, workspace_id, document_id)
+    path, version_num = get_active_dataset_path(db, doc)
+    df = load_dataframe(path)
+    content = export_sanitized_csv(df)
+    stem = Path(doc.filename).stem
+    out_name = f"{stem}_v{version_num}_cleaned.csv"
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{out_name}"'},
+    )
+
+
+@app.post("/api/workspaces/{workspace_id}/datasets/{document_id}/train")
+async def dataset_train(
+    workspace_id: str,
+    document_id: str,
+    data: TrainModelIn,
+    db: Session = Depends(get_db),
+):
+    doc = _get_tabular_doc(db, workspace_id, document_id)
+    try:
+        run = await run_in_threadpool(
+            train_sklearn_model,
+            db,
+            doc,
+            task_type=data.task_type,
+            algorithm=data.algorithm,
+            target_col=data.target_col,
+            feature_cols=data.feature_cols,
+            test_size=data.test_size,
+            n_clusters=data.n_clusters,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_detail(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=safe_error_detail(exc, "Model training failed.")) from exc
+    record_activity(
+        db,
+        event_type="ml_run_completed",
+        workspace_id=workspace_id,
+        entity_type="ml_run",
+        entity_id=run["id"],
+        message=f"Trained {data.algorithm} ({data.task_type}) on '{doc.filename}'",
+    )
+    return run
+
+
+@app.get("/api/workspaces/{workspace_id}/datasets/{document_id}/ml-runs")
+def dataset_ml_runs(workspace_id: str, document_id: str, db: Session = Depends(get_db)):
+    _get_tabular_doc(db, workspace_id, document_id)
+    runs = db.scalars(
+        select(MLRun)
+        .where(MLRun.workspace_id == workspace_id, MLRun.document_id == document_id)
+        .order_by(desc(MLRun.created_at))
+    ).all()
+    return [serialize_ml_run(r) for r in runs]
+
+
+# ---------------------------------------------------------------------------
+# Workspace Queries, Reports Summary & Research Catalog
+# ---------------------------------------------------------------------------
+@app.get("/api/workspaces/{workspace_id}/queries")
+def list_workspace_queries(workspace_id: str, limit: int = 50, db: Session = Depends(get_db)):
+    _get_workspace_or_404(db, workspace_id)
+    rows = db.scalars(
+        select(QueryLog)
+        .where(QueryLog.workspace_id == workspace_id)
+        .order_by(desc(QueryLog.created_at))
+        .limit(min(max(1, limit), 200))
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "mode": r.mode,
+            "query_text": r.query_text,
+            "method": r.method,
+            "provider": r.provider,
+            "hit_count": r.hit_count,
+            "status": r.status,
+            "latency_ms": r.latency_ms,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+@app.get("/api/workspaces/{workspace_id}/reports/summary")
+def workspace_report_summary(workspace_id: str, db: Session = Depends(get_db)):
+    ws = _get_workspace_or_404(db, workspace_id)
+    docs = db.scalars(select(Document).where(Document.workspace_id == workspace_id)).all()
+    queries = db.scalars(
+        select(QueryLog).where(QueryLog.workspace_id == workspace_id).order_by(desc(QueryLog.created_at))
+    ).all()
+    ml_runs = db.scalars(
+        select(MLRun).where(MLRun.workspace_id == workspace_id).order_by(desc(MLRun.created_at))
+    ).all()
+    cleaning_count = db.scalar(
+        select(func.count(CleaningStep.id))
+        .join(Document, CleaningStep.document_id == Document.id)
+        .where(Document.workspace_id == workspace_id)
+    ) or 0
+
+    by_type: dict[str, int] = {}
+    for d in docs:
+        by_type[d.doc_type] = by_type.get(d.doc_type, 0) + 1
+
+    verify_statuses: dict[str, int] = {}
+    mode_counts: dict[str, int] = {}
+    total_latency = 0.0
+    for q in queries:
+        mode_counts[q.mode] = mode_counts.get(q.mode, 0) + 1
+        total_latency += float(q.latency_ms or 0.0)
+        if q.mode == "verify":
+            verify_statuses[q.status] = verify_statuses.get(q.status, 0) + 1
+
+    return {
+        "workspace": _serialize_workspace(db, ws),
+        "totals": {
+            "documents": len(docs),
+            "chunks": sum(d.chunk_count for d in docs),
+            "characters": sum(d.char_count for d in docs),
+            "queries": len(queries),
+            "cleaning_steps": int(cleaning_count),
+            "ml_runs": len(ml_runs),
+            "avg_latency_ms": round(total_latency / len(queries), 2) if queries else 0.0,
+        },
+        "documents_by_type": [{"type": k, "count": v} for k, v in sorted(by_type.items())],
+        "queries_by_mode": [{"mode": k, "count": v} for k, v in sorted(mode_counts.items())],
+        "verification_statuses": [{"status": k, "count": v} for k, v in sorted(verify_statuses.items())],
+        "recent_queries": [
+            {
+                "id": q.id,
+                "mode": q.mode,
+                "query_text": q.query_text,
+                "provider": q.provider,
+                "status": q.status,
+                "hit_count": q.hit_count,
+                "latency_ms": q.latency_ms,
+                "created_at": q.created_at.isoformat() if q.created_at else None,
+            }
+            for q in queries[:20]
+        ],
+        "recent_ml_runs": [serialize_ml_run(r) for r in ml_runs[:10]],
+    }
+
+
+@app.get("/api/research/papers")
+def research_papers(category: str | None = None, query: str | None = None):
+    return list_research_papers(category=category, query=query)
+
+
+@app.get("/api/research/papers/{paper_id}/pdf")
+def research_paper_pdf(paper_id: str):
+    pdf_path = resolve_paper_pdf(paper_id)
+    if not pdf_path:
+        raise HTTPException(status_code=404, detail="Local PDF not available for this paper.")
+    return FileResponse(path=pdf_path, media_type="application/pdf", filename=pdf_path.name)
+
+
+@app.get("/api/notebooks")
+def notebooks_catalog():
+    return {"notebooks": list_notebooks()}
+
+
+========== D:\VeriMind\backend\app\__init__.py ==========
+
+
+
+========== D:\VeriMind\backend\app\core\config.py ==========
+
+"""Centralized configuration loaded from environment and repository .env file.
+
+Secrets are never exposed in public API responses or logs.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _resolve_repo_path(raw: str) -> Path:
+    p = Path(raw)
+    return p if p.is_absolute() else (REPO_ROOT / p).resolve()
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(str(REPO_ROOT / ".env"), ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    app_name: str = "VeriMind API"
+    app_version: str = "0.3.0"
+    environment: str = "development"
+
+    # Persistence & Storage
+    database_url: str = f"sqlite:///{(REPO_ROOT / 'verimind.db').as_posix()}"
+    upload_dir: str = "data/uploads"
+    derived_dir: str = "data/derived"
+    chroma_dir: str = "data/chroma"
+    max_upload_bytes: int = 20 * 1024 * 1024
+
+    # Security & CORS
+    secret_key: str = ""
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # Vector DB (default: local ChromaDB; optional: Pinecone)
+    vector_db_provider: str = "chroma"  # "chroma" | "pinecone"
+    pinecone_api_key: str = ""
+    pinecone_index: str = "verimind"
+    pinecone_cloud: str = "aws"
+    pinecone_region: str = "us-east-1"
+
+    # Embedding & Optional Local Models
+    verimind_embed_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    verimind_sentiment_model: str = "distilbert/distilbert-base-uncased-finetuned-sst-2-english"
+    verimind_spacy_model: str = "en_core_web_sm"
+
+    # LLM Providers (Priority: Groq -> Gemini -> OpenAI -> Extractive-only fallback)
+    groq_api_key: str = ""
+    groq_model: str = "llama-3.3-70b-versatile"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.0-flash"
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: float = 30.0
+
+    # Retrieval defaults
+    chunk_size_words: int = 180
+    chunk_overlap_words: int = 35
+    default_top_k: int = 5
+    min_lexical_threshold: float = 0.20
+
+    @property
+    def upload_path(self) -> Path:
+        return _resolve_repo_path(self.upload_dir)
+
+    @property
+    def derived_path(self) -> Path:
+        return _resolve_repo_path(self.derived_dir)
+
+    @property
+    def chroma_path(self) -> Path:
+        return _resolve_repo_path(self.chroma_dir)
+
+    @property
+    def resolved_database_url(self) -> str:
+        url = self.database_url
+        if url.startswith("sqlite:///./"):
+            rel = url.removeprefix("sqlite:///./")
+            return f"sqlite:///{(REPO_ROOT / rel).as_posix()}"
+        return url
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    def has_real_secret(self, value: str) -> bool:
+        if not value:
+            return False
+        low = value.strip().lower()
+        placeholders = ("your-", "replace-", "changeme", "example", "xxx")
+        return len(low) >= 8 and not any(low.startswith(p) for p in placeholders)
+
+    def provider_flags(self) -> dict[str, bool]:
+        """Return safe boolean availability flags without ever exposing secret values."""
+        return {
+            "groq_configured": self.has_real_secret(self.groq_api_key),
+            "gemini_configured": self.has_real_secret(self.gemini_api_key),
+            "openai_configured": self.has_real_secret(self.openai_api_key),
+            "pinecone_configured": self.has_real_secret(self.pinecone_api_key),
+            "secret_key_configured": self.has_real_secret(self.secret_key),
+        }
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
+
+
+========== D:\VeriMind\backend\app\core\database.py ==========
+
+"""SQLAlchemy database engine, session management, and schema initialization."""
+from __future__ import annotations
+
+from collections.abc import Generator
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from app.core.config import get_settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+def _build_engine(url: str):
+    kwargs: dict = {"future": True, "pool_pre_ping": True}
+    if url.startswith("sqlite"):
+        kwargs["connect_args"] = {"check_same_thread": False}
+    return create_engine(url, **kwargs)
+
+
+_settings = get_settings()
+engine = _build_engine(_settings.resolved_database_url)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def reconfigure_database(database_url: str) -> None:
+    """Rebind the module engine/sessionmaker (used primarily by isolated tests)."""
+    global engine, SessionLocal
+    engine.dispose()
+    engine = _build_engine(database_url)
+    SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+
+
+def init_db() -> None:
+    """Create all tables if they do not exist."""
+    from app.core import models  # noqa: F401
+    Base.metadata.create_all(bind=engine)
+
+
+def check_db_health() -> dict:
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {"status": "ok", "dialect": engine.dialect.name}
+    except Exception as exc:
+        return {"status": "error", "error": type(exc).__name__}
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+========== D:\VeriMind\backend\app\core\logging.py ==========
+
+"""Structured application logging and persistent activity feed helper."""
+from __future__ import annotations
+
+import logging
+
+from sqlalchemy.orm import Session
+
+from app.core.models import ActivityLog
+
+logger = logging.getLogger("verimind")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+
+
+def record_activity(
+    db: Session,
+    *,
+    event_type: str,
+    message: str,
+    workspace_id: str | None = None,
+    entity_type: str = "",
+    entity_id: str | None = None,
+    level: str = "info",
+) -> None:
+    try:
+        db.add(
+            ActivityLog(
+                workspace_id=workspace_id,
+                event_type=event_type,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                message=message[:1000],
+                level=level,
+            )
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Failed to record activity log (%s): %s", event_type, type(exc).__name__)
+
+
+========== D:\VeriMind\backend\app\core\models.py ==========
+
+"""Persistent SQLAlchemy ORM models for VeriMind."""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+
+
+def _uuid() -> str:
+    return str(uuid.uuid4())
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    documents: Mapped[list[Document]] = relationship(
+        back_populates="workspace", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class Document(Base):
+    __tablename__ = "documents"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_ext: Mapped[str] = mapped_column(String(16), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(128), default="application/octet-stream", nullable=False)
+    file_size: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    doc_type: Mapped[str] = mapped_column(String(64), default="unknown", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="ready", nullable=False, index=True)
+    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ocr_used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+    workspace: Mapped[Workspace] = relationship(back_populates="documents")
+    chunks: Mapped[list[Chunk]] = relationship(
+        back_populates="document", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class Chunk(Base):
+    __tablename__ = "chunks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sheet: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    row_start: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    row_end: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    section: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    content_type: Mapped[str] = mapped_column(String(32), default="text", nullable=False)
+    ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    embedding_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+
+    document: Mapped[Document] = relationship(back_populates="chunks")
+
+
+class DatasetVersion(Base):
+    __tablename__ = "dataset_versions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    version_num: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    storage_path: Mapped[str] = mapped_column(Text, nullable=False)
+    row_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    col_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+class CleaningStep(Base):
+    __tablename__ = "cleaning_steps"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    version_id: Mapped[str] = mapped_column(String(36), ForeignKey("dataset_versions.id", ondelete="CASCADE"), index=True)
+    operation: Mapped[str] = mapped_column(String(64), nullable=False)
+    params_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    affected_rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    affected_cols: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    summary: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+class QueryLog(Base):
+    __tablename__ = "query_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False)  # ask | verify | multi_ask | compare
+    query_text: Mapped[str] = mapped_column(Text, nullable=False)
+    method: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    hit_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    latency_ms: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+class MLRun(Base):
+    __tablename__ = "ml_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    task_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    algorithm: Mapped[str] = mapped_column(String(64), nullable=False)
+    target_col: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    feature_cols_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+    params_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    metrics_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    artifacts_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+class ActivityLog(Base):
+    __tablename__ = "activity_logs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    workspace_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    entity_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    level: Mapped[str] = mapped_column(String(16), default="info", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, nullable=False)
+
+
+========== D:\VeriMind\backend\app\core\security.py ==========
+
+"""Upload validation, path-traversal protection, and export sanitization helpers."""
+from __future__ import annotations
+
+import re
+import uuid
+from pathlib import Path
+
+ALLOWED_EXTENSIONS = {".pdf", ".txt", ".csv", ".xlsx", ".xls", ".docx", ".png", ".jpg", ".jpeg"}
+
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+_MAGIC_SIGNATURES: dict[str, tuple[bytes, ...]] = {
+    ".pdf": (b"%PDF-",),
+    ".png": (b"\x89PNG\r\n\x1a\n",),
+    ".jpg": (b"\xff\xd8\xff",),
+    ".jpeg": (b"\xff\xd8\xff",),
+    ".xlsx": (b"PK\x03\x04", b"PK\x05\x06"),
+    ".docx": (b"PK\x03\x04", b"PK\x05\x06"),
+    ".xls": (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",),
+}
+
+
+def sanitize_filename(filename: str | None) -> str:
+    raw = Path(filename or "upload").name
+    cleaned = re.sub(r"[\x00-\x1f\x7f<>:\"/\\|?*]+", "_", raw).strip()
+    return cleaned[:200] or "upload"
+
+
+def validate_upload(filename: str | None, content: bytes, max_bytes: int) -> tuple[str, str]:
+    """Validate extension, size cap, and basic magic-byte signature.
+
+    Returns (sanitized_filename, lowercase_ext) or raises ValueError with a safe message.
+    """
+    safe_name = sanitize_filename(filename)
+    ext = Path(safe_name).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        allowed = ", ".join(sorted(ALLOWED_EXTENSIONS))
+        raise ValueError(f"Unsupported file type '{ext or 'none'}'. Allowed: {allowed}")
+    if len(content) == 0:
+        raise ValueError("Uploaded file is empty.")
+    if len(content) > max_bytes:
+        raise ValueError(f"File exceeds {max_bytes // (1024 * 1024)} MB limit.")
+
+    sigs = _MAGIC_SIGNATURES.get(ext)
+    if sigs and not any(content.startswith(sig) for sig in sigs):
+        raise ValueError(f"File content does not match expected {ext} signature.")
+
+    if ext in {".txt", ".csv"} and b"\x00" in content[:8192]:
+        raise ValueError(f"File appears to contain binary data and is not a valid {ext} file.")
+
+    return safe_name, ext
+
+
+def build_safe_storage_path(base_dir: Path, workspace_id: str, ext: str, doc_id: str | None = None) -> tuple[str, Path]:
+    """Construct a guaranteed contained storage path under base_dir/workspace_id."""
+    if not _UUID_RE.match(workspace_id):
+        raise ValueError("Invalid workspace identifier.")
+    ident = doc_id or str(uuid.uuid4())
+    if not _UUID_RE.match(ident):
+        raise ValueError("Invalid document identifier.")
+    base_resolved = base_dir.resolve()
+    target = (base_resolved / workspace_id / f"{ident}{ext.lower()}").resolve()
+    if base_resolved not in target.parents:
+        raise ValueError("Resolved upload path escapes storage root.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return ident, target
+
+
+def sanitize_csv_cell(value: object) -> object:
+    """Neutralize spreadsheet formula injection prefixes (=, +, -, @, tab, CR)."""
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def safe_error_detail(exc: Exception, fallback: str = "Operation failed.") -> str:
+    """Return a concise, path-free message safe to return to HTTP clients."""
+    msg = str(exc).strip()
+    if not msg:
+        return fallback
+    # Strip Windows/POSIX absolute paths if accidentally present
+    msg = re.sub(r"[A-Za-z]:\\[^\s'\"]+", "[path]", msg)
+    msg = re.sub(r"/(?:home|Users|var|tmp|etc)/[^\s'\"]+", "[path]", msg)
+    return msg[:300]
+
+
+========== D:\VeriMind\backend\app\core\__init__.py ==========
+
+
+
+========== D:\VeriMind\backend\app\services\data_lab.py ==========
+
+"""Real dataset profiling, cleaning, versioning, sanitized export, and scikit-learn ML training."""
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from sklearn.cluster import KMeans
+from sklearn.compose import ColumnTransformer
+from sklearn.decomposition import PCA
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.impute import KNNImputer, SimpleImputer
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    mean_absolute_error,
+    mean_squared_error,
+    precision_score,
+    r2_score,
+    recall_score,
+    silhouette_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.svm import SVC
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from app.core.models import CleaningStep, DatasetVersion, Document, MLRun
+from app.core.security import sanitize_csv_cell
+
+TABULAR_EXTENSIONS = {".csv", ".xlsx", ".xls"}
+
+
+def _safe_json_value(val: Any) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, (np.integer,)):
+        return int(val)
+    if isinstance(val, (np.floating,)):
+        f = float(val)
+        return None if (np.isnan(f) or np.isinf(f)) else round(f, 4)
+    if isinstance(val, (np.bool_,)):
+        return bool(val)
+    if isinstance(val, float) and (np.isnan(val) or np.isinf(val)):
+        return None
+    if pd.isna(val):
+        return None
+    return val
+
+
+def load_dataframe(path: Path) -> pd.DataFrame:
+    ext = path.suffix.lower()
+    if ext == ".csv":
+        return pd.read_csv(path)
+    if ext == ".xlsx":
+        return pd.read_excel(path, engine="openpyxl")
+    if ext == ".xls":
+        return pd.read_excel(path, engine="xlrd")
+    raise ValueError(f"Unsupported tabular format: {ext}")
+
+
+def get_active_dataset_path(db: Session, doc: Document) -> tuple[Path, int]:
+    """Return (path, version_num) for latest cleaned version or original upload."""
+    latest = db.scalar(
+        select(DatasetVersion)
+        .where(DatasetVersion.document_id == doc.id)
+        .order_by(desc(DatasetVersion.version_num))
+        .limit(1)
+    )
+    if latest and Path(latest.storage_path).is_file():
+        return Path(latest.storage_path), latest.version_num
+    return Path(doc.storage_path), 0
+
+
+def compute_quality_score(df: pd.DataFrame) -> float:
+    """Completeness + row-uniqueness score on 0-100 scale computed from actual dataframe."""
+    if df.empty or df.shape[1] == 0:
+        return 0.0
+    total_cells = df.shape[0] * df.shape[1]
+    completeness = 1.0 - (float(df.isna().sum().sum()) / max(1, total_cells))
+    uniqueness = 1.0 - (float(df.duplicated().sum()) / max(1, len(df)))
+    return round((0.7 * completeness + 0.3 * uniqueness) * 100.0, 2)
+
+
+def get_dataset_preview(
+    df: pd.DataFrame,
+    *,
+    version_num: int = 0,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    rows_total, cols_total = int(df.shape[0]), int(df.shape[1])
+    missing_map = {str(k): int(v) for k, v in df.isna().sum().items()}
+    total_missing = int(sum(missing_map.values()))
+    duplicates = int(df.duplicated().sum())
+
+    columns_meta: list[dict[str, Any]] = []
+    for col in df.columns:
+        series = df[col]
+        is_num = bool(pd.api.types.is_numeric_dtype(series))
+        col_info: dict[str, Any] = {
+            "name": str(col),
+            "dtype": str(series.dtype),
+            "is_numeric": is_num,
+            "missing": int(series.isna().sum()),
+            "missing_pct": round(float(series.isna().mean() * 100.0), 2) if rows_total else 0.0,
+            "unique": int(series.nunique(dropna=True)),
+        }
+        if is_num and series.notna().any():
+            col_info.update({
+                "mean": _safe_json_value(series.mean()),
+                "median": _safe_json_value(series.median()),
+                "std": _safe_json_value(series.std()) if series.notna().sum() > 1 else 0.0,
+                "min": _safe_json_value(series.min()),
+                "max": _safe_json_value(series.max()),
+            })
+        else:
+            vc = series.dropna().astype(str).value_counts().head(1)
+            if len(vc):
+                col_info["top_value"] = str(vc.index[0])
+                col_info["top_count"] = int(vc.iloc[0])
+        columns_meta.append(col_info)
+
+    numeric_cols = [str(c) for c in df.select_dtypes(include="number").columns]
+    correlation: list[dict[str, Any]] = []
+    if len(numeric_cols) >= 2:
+        corr_df = df[numeric_cols].corr().fillna(0.0)
+        for r_col in numeric_cols:
+            row_obj: dict[str, Any] = {"column": r_col}
+            for c_col in numeric_cols:
+                row_obj[c_col] = _safe_json_value(corr_df.loc[r_col, c_col])
+            correlation.append(row_obj)
+
+    sliced = df.iloc[offset : offset + limit]
+    preview_rows: list[dict[str, Any]] = []
+    for _, row in sliced.iterrows():
+        preview_rows.append({str(k): _safe_json_value(v) for k, v in row.items()})
+
+    memory_kb = round(float(df.memory_usage(deep=True).sum()) / 1024.0, 2)
+    return {
+        "version_num": version_num,
+        "rows": rows_total,
+        "columns": cols_total,
+        "duplicates": duplicates,
+        "total_missing": total_missing,
+        "quality_score": compute_quality_score(df),
+        "memory_kb": memory_kb,
+        "numeric_columns": numeric_cols,
+        "columns_meta": columns_meta,
+        "missing_by_column": [
+            {"column": k, "missing": v} for k, v in missing_map.items()
+        ],
+        "correlation": correlation,
+        "preview_rows": preview_rows,
+        "offset": offset,
+        "limit": limit,
+    }
+
+
+def apply_cleaning_step(
+    db: Session,
+    doc: Document,
+    derived_root: Path,
+    operation: str,
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    src_path, cur_version = get_active_dataset_path(db, doc)
+    df = load_dataframe(src_path)
+    before_rows, before_cols = df.shape
+    affected_cols: list[str] = []
+    summary = ""
+
+    op = operation.strip().lower()
+    if op == "drop_duplicates":
+        df = df.drop_duplicates().reset_index(drop=True)
+        dropped = before_rows - df.shape[0]
+        summary = f"Removed {dropped} duplicate row(s)."
+    elif op == "drop_columns":
+        cols = [c for c in (params.get("columns") or []) if c in df.columns]
+        if not cols:
+            raise ValueError("Select at least one valid column to drop.")
+        df = df.drop(columns=cols)
+        affected_cols = cols
+        summary = f"Dropped {len(cols)} column(s): {', '.join(cols)}."
+    elif op == "strip_whitespace":
+        target_cols = [
+            c for c in (params.get("columns") or list(df.select_dtypes(include="object").columns))
+            if c in df.columns
+        ]
+        for col in target_cols:
+            if df[col].dtype == object:
+                df[col] = df[col].apply(lambda x: x.strip() if isinstance(x, str) else x)
+        affected_cols = target_cols
+        summary = f"Trimmed whitespace across {len(target_cols)} text column(s)."
+    elif op == "fill_missing":
+        strategy = str(params.get("strategy") or "median").lower()
+        requested = params.get("columns") or list(df.columns)
+        target_cols = [c for c in requested if c in df.columns and df[c].isna().any()]
+        if not target_cols:
+            raise ValueError("No columns with missing values match your selection.")
+        affected_cols = target_cols
+        if strategy == "knn":
+            num_cols = [c for c in target_cols if pd.api.types.is_numeric_dtype(df[c])]
+            if not num_cols:
+                raise ValueError("KNN imputation requires at least one numeric column with missing values.")
+            imputer = KNNImputer(n_neighbors=min(3, max(1, len(df) - 1)))
+            df[num_cols] = imputer.fit_transform(df[num_cols])
+            affected_cols = num_cols
+            summary = f"Imputed numeric missing values using KNN on {', '.join(num_cols)}."
+        elif strategy in {"mean", "median"}:
+            num_cols = [c for c in target_cols if pd.api.types.is_numeric_dtype(df[c])]
+            if not num_cols:
+                raise ValueError(f"{strategy.title()} imputation requires numeric columns.")
+            for col in num_cols:
+                fill_val = df[col].mean() if strategy == "mean" else df[col].median()
+                df[col] = df[col].fillna(fill_val)
+            affected_cols = num_cols
+            summary = f"Filled missing values with {strategy} on {', '.join(num_cols)}."
+        elif strategy == "mode":
+            for col in target_cols:
+                modes = df[col].mode(dropna=True)
+                if len(modes):
+                    df[col] = df[col].fillna(modes.iloc[0])
+            summary = f"Filled missing values with mode on {', '.join(target_cols)}."
+        elif strategy == "constant":
+            fill_val = params.get("value", "")
+            for col in target_cols:
+                df[col] = df[col].fillna(fill_val)
+            summary = f"Filled missing values with '{fill_val}' on {', '.join(target_cols)}."
+        else:
+            raise ValueError(f"Unsupported fill strategy: {strategy}")
+    else:
+        raise ValueError(f"Unsupported cleaning operation: {operation}")
+
+    new_version = cur_version + 1
+    out_dir = (derived_root / doc.workspace_id / doc.id).resolve()
+    if derived_root.resolve() not in out_dir.parents:
+        raise ValueError("Invalid derived storage path.")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"v{new_version}.csv"
+    df.to_csv(out_path, index=False)
+
+    q_score = compute_quality_score(df)
+    version = DatasetVersion(
+        document_id=doc.id,
+        version_num=new_version,
+        storage_path=str(out_path),
+        row_count=int(df.shape[0]),
+        col_count=int(df.shape[1]),
+        quality_score=q_score,
+    )
+    db.add(version)
+    db.flush()
+
+    step = CleaningStep(
+        document_id=doc.id,
+        version_id=version.id,
+        operation=op,
+        params_json=json.dumps(params),
+        affected_rows=abs(before_rows - df.shape[0]),
+        affected_cols=json.dumps(affected_cols),
+        summary=summary,
+    )
+    db.add(step)
+    db.commit()
+    db.refresh(version)
+    db.refresh(step)
+
+    return {
+        "version": {
+            "id": version.id,
+            "version_num": version.version_num,
+            "rows": version.row_count,
+            "columns": version.col_count,
+            "quality_score": version.quality_score,
+            "created_at": version.created_at.isoformat() if version.created_at else None,
+        },
+        "step": {
+            "id": step.id,
+            "operation": step.operation,
+            "summary": step.summary,
+            "affected_rows": step.affected_rows,
+            "affected_cols": affected_cols,
+            "applied_at": step.applied_at.isoformat() if step.applied_at else None,
+        },
+        "preview": get_dataset_preview(df, version_num=new_version),
+    }
+
+
+def export_sanitized_csv(df: pd.DataFrame) -> bytes:
+    safe_df = df.copy()
+    for col in safe_df.columns:
+        if safe_df[col].dtype == object:
+            safe_df[col] = safe_df[col].map(sanitize_csv_cell)
+    buf = io.StringIO()
+    safe_df.to_csv(buf, index=False)
+    return buf.getvalue().encode("utf-8")
+
+
+def train_sklearn_model(
+    db: Session,
+    doc: Document,
+    *,
+    task_type: str,
+    algorithm: str,
+    target_col: str | None,
+    feature_cols: list[str],
+    test_size: float = 0.25,
+    n_clusters: int = 3,
+) -> dict[str, Any]:
+    src_path, _ = get_active_dataset_path(db, doc)
+    df = load_dataframe(src_path)
+
+    valid_features = [c for c in feature_cols if c in df.columns and c != target_col]
+    if not valid_features:
+        raise ValueError("Select at least one valid feature column.")
+    if len(df) < 8:
+        raise ValueError("Dataset needs at least 8 rows to train and evaluate a model.")
+
+    task = task_type.lower()
+    algo = algorithm.lower()
+
+    if task == "clustering":
+        num_features = [c for c in valid_features if pd.api.types.is_numeric_dtype(df[c])]
+        if not num_features:
+            raise ValueError("Clustering requires at least one numeric feature column.")
+        X = df[num_features].copy()
+        k = max(2, min(n_clusters, len(X) - 1))
+        pipe = Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+            ("scaler", StandardScaler()),
+            ("model", KMeans(n_clusters=k, n_init=10, random_state=42)),
+        ])
+        labels = pipe.fit_predict(X)
+        transformed = pipe[:-1].transform(X)
+        sil = None
+        if len(set(labels)) > 1 and len(set(labels)) < len(X):
+            sil = round(float(silhouette_score(transformed, labels)), 4)
+
+        if transformed.shape[1] >= 2:
+            coords = PCA(n_components=2, random_state=42).fit_transform(transformed)
+        else:
+            coords = np.column_stack([transformed[:, 0], np.zeros(len(transformed))])
+
+        counts = {f"Cluster {int(c)}": int(n) for c, n in zip(*np.unique(labels, return_counts=True))}
+        points = [
+            {"x": round(float(coords[i, 0]), 4), "y": round(float(coords[i, 1]), 4), "cluster": int(labels[i])}
+            for i in range(min(250, len(coords)))
+        ]
+        metrics = {
+            "silhouette_score": sil,
+            "inertia": round(float(pipe.named_steps["model"].inertia_), 4),
+            "n_clusters": k,
+            "cluster_counts": counts,
+            "points_2d": points,
+        }
+        artifacts = {"feature_cols": num_features}
+    else:
+        if not target_col or target_col not in df.columns:
+            raise ValueError("Select a valid target column.")
+        clean_df = df.dropna(subset=[target_col]).copy()
+        if len(clean_df) < 8:
+            raise ValueError("At least 8 non-null target rows are required for supervised training.")
+
+        X = clean_df[valid_features]
+        y = clean_df[target_col]
+
+        num_cols = [c for c in valid_features if pd.api.types.is_numeric_dtype(X[c])]
+        cat_cols = [c for c in valid_features if c not in num_cols]
+        transformers = []
+        if num_cols:
+            transformers.append(("num", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler())]), num_cols))
+        if cat_cols:
+            transformers.append(("cat", Pipeline([("imp", SimpleImputer(strategy="most_frequent")), ("ohe", OneHotEncoder(handle_unknown="ignore"))]), cat_cols))
+        pre = ColumnTransformer(transformers=transformers)
+
+        if task == "classification":
+            estimators = {
+                "logistic_regression": LogisticRegression(max_iter=1000, random_state=42),
+                "random_forest": RandomForestClassifier(n_estimators=100, random_state=42),
+                "decision_tree": DecisionTreeClassifier(random_state=42),
+                "knn": KNeighborsClassifier(n_neighbors=min(5, max(1, int(len(clean_df) * 0.5)))),
+                "svm": SVC(probability=False, random_state=42),
+            }
+            if algo not in estimators:
+                raise ValueError(f"Unsupported classification algorithm: {algo}")
+            stratify = y if (y.nunique() >= 2 and y.value_counts().min() >= 2) else None
+            X_train, X_test, y_train, y_test = train_test_split(
+                X, y, test_size=min(0.4, max(0.15, test_size)), random_state=42, stratify=stratify
+            )
+            pipe = Pipeline([("pre", pre), ("model", estimators[algo])])
+            pipe.fit(X_train, y_train)
+            preds = pipe.predict(X_test)
+            class_labels = [str(c) for c in sorted(set(y_train) | set(y_test))]
+            cm = confusion_matrix(y_test, preds, labels=sorted(set(y_train) | set(y_test))).tolist()
+            metrics = {
+                "accuracy": round(float(accuracy_score(y_test, preds)), 4),
+                "precision_weighted": round(float(precision_score(y_test, preds, average="weighted", zero_division=0)), 4),
+                "recall_weighted": round(float(recall_score(y_test, preds, average="weighted", zero_division=0)), 4),
+                "f1_weighted": round(float(f1_score(y_test, preds, average="weighted", zero_division=0)), 4),
+                "confusion_matrix": cm,
+                "labels": class_labels,
+                "train_rows": int(len(X_train)),
+                "test_rows": int(len(X_test)),
+            }
+        elif task == "regression":
+            estimators = {
+                "linear_regression": LinearRegression(),
+                "random_forest": RandomForestRegressor(n_estimators=100, random_state=42),
+                "decision_tree": DecisionTreeRegressor(random_state=42),
+            }
+            if algo not in estimators:
+                raise ValueError(f"Unsupported regression algorithm: {algo}")
+            if not pd.api.types.is_numeric_dtype(y):
+                raise ValueError("Regression target column must be numeric.")
+            X_train, X_test, y_train, y_test = train_test_split(
+                X, y, test_size=min(0.4, max(0.15, test_size)), random_state=42
+            )
+            pipe = Pipeline([("pre", pre), ("model", estimators[algo])])
+            pipe.fit(X_train, y_train)
+            preds = pipe.predict(X_test)
+            mse = float(mean_squared_error(y_test, preds))
+            metrics = {
+                "mae": round(float(mean_absolute_error(y_test, preds)), 4),
+                "mse": round(mse, 4),
+                "rmse": round(float(np.sqrt(mse)), 4),
+                "r2": round(float(r2_score(y_test, preds)), 4) if len(y_test) > 1 else None,
+                "train_rows": int(len(X_train)),
+                "test_rows": int(len(X_test)),
+                "actual_vs_predicted": [
+                    {"index": i + 1, "actual": round(float(a), 4), "predicted": round(float(p), 4)}
+                    for i, (a, p) in enumerate(list(zip(y_test.tolist(), preds.tolist()))[:40])
+                ],
+            }
+        else:
+            raise ValueError(f"Unsupported task_type: {task}")
+
+        feat_imp: list[dict[str, Any]] = []
+        est = pipe.named_steps["model"]
+        if hasattr(est, "feature_importances_"):
+            try:
+                names = list(pipe.named_steps["pre"].get_feature_names_out())
+                pairs = sorted(zip(names, est.feature_importances_), key=lambda x: x[1], reverse=True)[:12]
+                feat_imp = [
+                    {"feature": n.replace("num__", "").replace("cat__", ""), "importance": round(float(v), 4)}
+                    for n, v in pairs
+                ]
+            except Exception:
+                pass
+        artifacts = {"feature_importances": feat_imp}
+
+    run = MLRun(
+        workspace_id=doc.workspace_id,
+        document_id=doc.id,
+        task_type=task,
+        algorithm=algo,
+        target_col=target_col,
+        feature_cols_json=json.dumps(valid_features),
+        params_json=json.dumps({"test_size": test_size, "n_clusters": n_clusters}),
+        metrics_json=json.dumps(metrics),
+        artifacts_json=json.dumps(artifacts),
+    )
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return serialize_ml_run(run)
+
+
+def serialize_ml_run(run: MLRun) -> dict[str, Any]:
+    return {
+        "id": run.id,
+        "workspace_id": run.workspace_id,
+        "document_id": run.document_id,
+        "task_type": run.task_type,
+        "algorithm": run.algorithm,
+        "target_col": run.target_col,
+        "feature_cols": json.loads(run.feature_cols_json or "[]"),
+        "params": json.loads(run.params_json or "{}"),
+        "metrics": json.loads(run.metrics_json or "{}"),
+        "artifacts": json.loads(run.artifacts_json or "{}"),
+        "created_at": run.created_at.isoformat() if run.created_at else None,
+    }
+
+
+========== D:\VeriMind\backend\app\services\llm_provider.py ==========
+
+"""Unified LLM provider router with strict priority and graceful fallback.
+
+Priority order:
+1. Groq
+2. Gemini
+3. OpenAI (via httpx REST API — zero extra SDK dependency required)
+4. Extractive-only fallback (never hallucinates or fails silently)
+
+API keys are read strictly from backend Settings and are never logged or returned.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from app.core.config import get_settings
+from app.core.logging import logger
+
+SYSTEM_GROUNDED_PROMPT = (
+    "You are VeriMind, an evidence-first research and verification assistant. "
+    "Answer ONLY using the provided source passages. "
+    "Cite sources inline using [Source: filename, p.X] or [Source: filename, row Y]. "
+    "Separate verified facts from interpretations. "
+    "If sources conflict, report BOTH positions explicitly without choosing one silently. "
+    "If the provided sources do not contain enough information to answer, reply exactly: "
+    "'Not Found in Uploaded Sources.'"
+)
+
+
+@dataclass
+class LLMResult:
+    text: str
+    provider: str
+    model: str
+    fallback_used: bool
+    errors: list[str]
+
+
+def get_provider_status() -> dict[str, Any]:
+    """Return safe runtime configuration status for each LLM provider (no secrets)."""
+    s = get_settings()
+    flags = s.provider_flags()
+    order = [
+        {"name": "groq", "priority": 1, "configured": flags["groq_configured"], "model": s.groq_model},
+        {"name": "gemini", "priority": 2, "configured": flags["gemini_configured"], "model": s.gemini_model},
+        {"name": "openai", "priority": 3, "configured": flags["openai_configured"], "model": s.openai_model},
+        {"name": "extractive", "priority": 4, "configured": True, "model": "local-extractive-fallback"},
+    ]
+    active = next((p["name"] for p in order if p["configured"]), "extractive")
+    return {"active_default": active, "priority_order": order}
+
+
+def _call_groq(prompt: str, system_prompt: str, max_tokens: int) -> tuple[str, str]:
+    s = get_settings()
+    from groq import Groq
+
+    client = Groq(api_key=s.groq_api_key, timeout=s.llm_timeout_seconds)
+    resp = client.chat.completions.create(
+        model=s.groq_model,
+        messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        temperature=0.1,
+        max_tokens=max_tokens,
+    )
+    text = (resp.choices[0].message.content or "").strip()
+    if not text:
+        raise RuntimeError("Empty response from Groq.")
+    return text, s.groq_model
+
+
+def _call_gemini(prompt: str, system_prompt: str, max_tokens: int) -> tuple[str, str]:
+    s = get_settings()
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=s.gemini_api_key)
+    resp = client.models.generate_content(
+        model=s.gemini_model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            temperature=0.1,
+            max_output_tokens=max_tokens,
+        ),
+    )
+    text = (getattr(resp, "text", None) or "").strip()
+    if not text:
+        raise RuntimeError("Empty response from Gemini.")
+    return text, s.gemini_model
+
+
+def _call_openai(prompt: str, system_prompt: str, max_tokens: int) -> tuple[str, str]:
+    s = get_settings()
+    headers = {
+        "Authorization": f"Bearer {s.openai_api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "model": s.openai_model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.1,
+        "max_tokens": max_tokens,
+    }
+    with httpx.Client(timeout=s.llm_timeout_seconds) as client:
+        resp = client.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+    text = (data["choices"][0]["message"]["content"] or "").strip()
+    if not text:
+        raise RuntimeError("Empty response from OpenAI.")
+    return text, s.openai_model
+
+
+def generate_grounded_answer(
+    prompt: str,
+    extractive_fallback: str,
+    *,
+    system_prompt: str = SYSTEM_GROUNDED_PROMPT,
+    max_tokens: int = 700,
+    preferred_provider: str | None = None,
+    allow_remote: bool = True,
+) -> LLMResult:
+    """Attempt Groq -> Gemini -> OpenAI in priority order; fall back cleanly to extractive text."""
+    if not allow_remote:
+        return LLMResult(
+            text=extractive_fallback,
+            provider="extractive",
+            model="local-extractive-fallback",
+            fallback_used=False,
+            errors=[],
+        )
+
+    s = get_settings()
+    flags = s.provider_flags()
+    providers = [
+        ("groq", flags["groq_configured"], _call_groq),
+        ("gemini", flags["gemini_configured"], _call_gemini),
+        ("openai", flags["openai_configured"], _call_openai),
+    ]
+    if preferred_provider:
+        preferred = preferred_provider.lower()
+        if preferred == "extractive":
+            return LLMResult(extractive_fallback, "extractive", "local-extractive-fallback", False, [])
+        providers.sort(key=lambda item: 0 if item[0] == preferred else 1)
+
+    errors: list[str] = []
+    attempted = 0
+    for name, configured, fn in providers:
+        if not configured:
+            continue
+        attempted += 1
+        try:
+            text, model = fn(prompt, system_prompt, max_tokens)
+            return LLMResult(
+                text=text,
+                provider=name,
+                model=model,
+                fallback_used=attempted > 1,
+                errors=errors,
+            )
+        except Exception as exc:
+            err = f"{name}: {type(exc).__name__}"
+            errors.append(err)
+            logger.warning("LLM provider failed (%s); falling back.", err)
+
+    return LLMResult(
+        text=extractive_fallback,
+        provider="extractive",
+        model="local-extractive-fallback",
+        fallback_used=attempted > 0,
+        errors=errors,
+    )
+
+
+========== D:\VeriMind\backend\app\services\models.py ==========
+
+"""Lazy optional model adapters. Model downloads occur only when explicitly requested."""
+from functools import lru_cache
+import os
+
+@lru_cache(maxsize=1)
+def _embedder():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(os.getenv('VERIMIND_EMBED_MODEL', 'sentence-transformers/all-MiniLM-L6-v2'), device='cpu')
+
+def semantic_retrieve(query: str, records: list[dict], k: int = 5):
+    if not records: return []
+    model = _embedder()
+    import numpy as np
+    vectors = model.encode([query] + [r.get('text','') for r in records], normalize_embeddings=True, convert_to_numpy=True)
+    scores = vectors[1:] @ vectors[0]
+    return [{**records[i], 'relevance': float(scores[i])} for i in np.argsort(scores)[::-1][:k]]
+
+@lru_cache(maxsize=1)
+def _sentiment():
+    from transformers import pipeline
+    return pipeline('sentiment-analysis', model=os.getenv('VERIMIND_SENTIMENT_MODEL','distilbert/distilbert-base-uncased-finetuned-sst-2-english'), device=-1)
+
+def sentiment(texts: list[str]):
+    return _sentiment()(texts, truncation=True, batch_size=8)
+
+@lru_cache(maxsize=1)
+def _nlp():
+    import spacy
+    try: return spacy.load(os.getenv('VERIMIND_SPACY_MODEL','en_core_web_sm'))
+    except OSError as exc: raise RuntimeError('spaCy model missing. Install with: python -m spacy download en_core_web_sm') from exc
+
+def entities(text: str):
+    doc = _nlp()(text)
+    return [{'text':e.text,'label':e.label_,'start':e.start_char,'end':e.end_char} for e in doc.ents]
+
+
+========== D:\VeriMind\backend\app\services\nlp_lab.py ==========
+
+"""Transparent deterministic NLP utilities (clearly labeled as non-neural heuristics)."""
+from __future__ import annotations
+
+import re
+from collections import Counter
+from typing import Any
+
+WORD_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9'-]{2,}")
+STOPWORDS = {
+    "the", "and", "for", "that", "this", "with", "from", "are", "was", "were",
+    "have", "has", "had", "not", "but", "what", "all", "can", "when", "your",
+    "more", "will", "there", "their", "about", "which", "would", "could", "should",
+    "into", "than", "then", "also", "been", "being", "such", "only", "over", "each",
+    "other", "some", "these", "those", "very", "just", "most", "after", "before",
+    "between", "through", "during", "while", "where", "using", "used", "based",
+}
+
+ENTITY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("EMAIL", re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
+    ("URL", re.compile(r"https?://[^\s)]+")),
+    ("PERCENT", re.compile(r"\b\d+(?:\.\d+)?%")),
+    ("CURRENCY", re.compile(r"(?:\$|USD|EUR|GBP|PKR)\s?\d[\d,]*(?:\.\d+)?|\b\d[\d,]*(?:\.\d+)?\s?(?:dollars|usd|euros|pkr)\b", re.I)),
+    ("DATE", re.compile(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}|(?:20|19)\d{2})\b", re.I)),
+    ("PROPER_NOUN", re.compile(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b")),
+]
+
+
+def extract_keywords(text: str, top_k: int = 15) -> list[dict[str, Any]]:
+    tokens = [t.lower() for t in WORD_RE.findall(text or "") if t.lower() not in STOPWORDS]
+    if not tokens:
+        return []
+    total = len(tokens)
+    counts = Counter(tokens)
+    return [
+        {
+            "term": term,
+            "count": int(cnt),
+            "frequency_pct": round((cnt / total) * 100.0, 2),
+        }
+        for term, cnt in counts.most_common(min(max(1, top_k), 50))
+    ]
+
+
+def extract_entities_regex(text: str) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = []
+    occupied: list[tuple[int, int]] = []
+    for label, pattern in ENTITY_PATTERNS:
+        for match in pattern.finditer(text or ""):
+            start, end = match.span()
+            if any(not (end <= s or start >= e) for s, e in occupied):
+                continue
+            occupied.append((start, end))
+            found.append({
+                "text": match.group(0),
+                "label": label,
+                "start": start,
+                "end": end,
+            })
+    found.sort(key=lambda item: item["start"])
+    return found
+
+
+========== D:\VeriMind\backend\app\services\process.py ==========
+
+"""Document ingestion & extraction pipeline with page/sheet/row provenance.
+
+Supports: PDF (native + scanned detection), TXT, CSV, XLSX, XLS (xlrd), DOCX (python-docx), PNG/JPG/JPEG.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from app.services.research import chunk_text, clean_text
+
+
+def _extract_pdf(path: Path, filename: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    try:
+        import fitz
+    except ImportError as exc:
+        raise RuntimeError("PDF processing requires PyMuPDF; install backend requirements.") from exc
+
+    out: list[str] = []
+    refs: list[dict[str, Any]] = []
+    tables_found = 0
+    low_text_pages = 0
+
+    with fitz.open(path) as doc:
+        page_count = len(doc)
+        pdf_meta = {k: str(v) for k, v in (doc.metadata or {}).items() if v}
+        for i, page in enumerate(doc):
+            text = page.get_text("text").strip()
+            if len(text) < 25:
+                low_text_pages += 1
+            if text:
+                out.append(text)
+                refs.append({
+                    "source": filename,
+                    "page": i + 1,
+                    "content_type": "text",
+                    "text": text,
+                })
+            # Extract structured tables when PyMuPDF finds them
+            try:
+                finder = page.find_tables()
+                for t_idx, tbl in enumerate(getattr(finder, "tables", []) or []):
+                    rows = tbl.extract()
+                    if not rows:
+                        continue
+                    tables_found += 1
+                    header = [clean_text(str(c or "")) for c in rows[0]]
+                    table_lines = [" | ".join(header)]
+                    for row in rows[1:]:
+                        table_lines.append(" | ".join(clean_text(str(c or "")) for c in row))
+                    table_text = "\n".join(line for line in table_lines if line.strip(" |"))
+                    if table_text:
+                        refs.append({
+                            "source": filename,
+                            "page": i + 1,
+                            "section": f"Table {t_idx + 1}",
+                            "content_type": "table",
+                            "text": table_text,
+                        })
+            except Exception:
+                pass
+
+    meta = {
+        "doc_type": "pdf_scanned_candidate" if (page_count > 0 and low_text_pages == page_count) else "pdf",
+        "page_count": page_count,
+        "low_text_pages": low_text_pages,
+        "tables_extracted": tables_found,
+        "ocr_used": False,
+        "pdf_metadata": pdf_meta,
+    }
+    return "\n".join(out), refs, meta
+
+
+def _extract_docx(path: Path, filename: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    try:
+        from docx import Document as DocxDocument
+    except ImportError as exc:
+        raise RuntimeError("DOCX processing requires python-docx; install backend requirements.") from exc
+
+    doc = DocxDocument(str(path))
+    refs: list[dict[str, Any]] = []
+    out: list[str] = []
+    current_section = "Body"
+    para_num = 0
+    for para in doc.paragraphs:
+        txt = para.text.strip()
+        if not txt:
+            continue
+        para_num += 1
+        style_name = (para.style.name or "") if para.style else ""
+        if style_name.lower().startswith("heading"):
+            current_section = txt[:120]
+        out.append(txt)
+        refs.append({
+            "source": filename,
+            "page": None,
+            "section": current_section,
+            "paragraph": para_num,
+            "content_type": "text",
+            "text": txt,
+        })
+    for t_idx, table in enumerate(doc.tables):
+        lines = []
+        for row in table.rows:
+            lines.append(" | ".join(clean_text(cell.text) for cell in row.cells))
+        t_text = "\n".join(line for line in lines if line.strip(" |"))
+        if t_text:
+            out.append(t_text)
+            refs.append({
+                "source": filename,
+                "section": f"Table {t_idx + 1}",
+                "content_type": "table",
+                "text": t_text,
+            })
+    return "\n".join(out), refs, {
+        "doc_type": "docx",
+        "page_count": None,
+        "tables_extracted": len(doc.tables),
+        "ocr_used": False,
+    }
+
+
+def _extract_spreadsheet(path: Path, filename: str, ext: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    if ext == ".csv":
+        sheets = {"CSV": pd.read_csv(path)}
+    elif ext == ".xlsx":
+        sheets = pd.read_excel(path, sheet_name=None, engine="openpyxl")
+    elif ext == ".xls":
+        try:
+            sheets = pd.read_excel(path, sheet_name=None, engine="xlrd")
+        except ImportError as exc:
+            raise RuntimeError("XLS processing requires xlrd; install backend requirements.") from exc
+    else:
+        raise ValueError(f"Unsupported spreadsheet extension: {ext}")
+
+    out: list[str] = []
+    refs: list[dict[str, Any]] = []
+    total_rows = 0
+    max_indexed_rows_per_sheet = 500  # keep RAG index fast; full dataset remains intact on disk for analytics
+    for name, df in sheets.items():
+        cols = [str(c) for c in df.columns]
+        total_rows += len(df)
+        subset = df.head(max_indexed_rows_per_sheet)
+        records = subset.to_dict(orient="records")
+        for idx, row_dict in enumerate(records):
+            parts = [f"{k}: {v}" for k, v in row_dict.items() if pd.notna(v)]
+            if not parts:
+                continue
+            text = " | ".join(parts)
+            out.append(text)
+            refs.append({
+                "source": filename,
+                "sheet": str(name),
+                "row": idx + 2,
+                "row_start": idx + 2,
+                "row_end": idx + 2,
+                "columns": cols,
+                "content_type": "table",
+                "text": text,
+            })
+    return "\n".join(out), refs, {
+        "doc_type": "spreadsheet",
+        "page_count": len(sheets),
+        "sheets": list(sheets.keys()),
+        "total_rows": int(total_rows),
+        "indexed_rows": len(refs),
+        "truncated_for_index": total_rows > len(refs),
+        "ocr_used": False,
+    }
+
+
+def extract_document(path: Path, filename: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    """Extended extraction returning (full_text, references, metadata)."""
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return _extract_pdf(path, filename)
+    if ext == ".docx":
+        return _extract_docx(path, filename)
+    if ext == ".txt":
+        text = path.read_text(encoding="utf-8", errors="replace")
+        refs = [
+            {"source": filename, "paragraph": i + 1, "content_type": "text", "text": line.strip()}
+            for i, line in enumerate(text.splitlines())
+            if line.strip()
+        ]
+        return text, refs, {"doc_type": "text", "page_count": None, "ocr_used": False}
+    if ext in {".csv", ".xlsx", ".xls"}:
+        return _extract_spreadsheet(path, filename, ext)
+    if ext in {".png", ".jpg", ".jpeg"}:
+        from app.services.vision import ocr_image
+        text, refs = ocr_image(path, filename)
+        return text, refs, {"doc_type": "image", "page_count": 1, "ocr_used": True}
+    raise ValueError("Unsupported file type")
+
+
+def extract_text(path: Path, filename: str):
+    """Backwards-compatible wrapper returning (full_text, references)."""
+    text, refs, _ = extract_document(path, filename)
+    return text, refs
+
+
+def build_chunks_from_refs(
+    refs: list[dict[str, Any]],
+    *,
+    chunk_size: int = 180,
+    overlap: int = 35,
+) -> list[dict[str, Any]]:
+    """Split extracted references into overlapping provenance-preserving chunks."""
+    chunks: list[dict[str, Any]] = []
+    idx = 0
+    for ref in refs:
+        text = str(ref.get("text", "")).strip()
+        if not text:
+            continue
+        content_type = str(ref.get("content_type", "text"))
+        # Preserve spreadsheet/table rows cleanly without breaking short rows
+        if content_type == "table" or len(text.split()) <= chunk_size:
+            chunks.append({
+                "chunk_index": idx,
+                "text": text,
+                "page": ref.get("page"),
+                "sheet": ref.get("sheet"),
+                "row_start": ref.get("row_start") or ref.get("row"),
+                "row_end": ref.get("row_end") or ref.get("row"),
+                "section": ref.get("section"),
+                "content_type": content_type,
+                "ocr_confidence": ref.get("extraction_confidence"),
+            })
+            idx += 1
+        else:
+            for part in chunk_text(text, size=chunk_size, overlap=overlap):
+                if not part:
+                    continue
+                chunks.append({
+                    "chunk_index": idx,
+                    "text": part,
+                    "page": ref.get("page"),
+                    "sheet": ref.get("sheet"),
+                    "row_start": ref.get("row_start") or ref.get("row"),
+                    "row_end": ref.get("row_end") or ref.get("row"),
+                    "section": ref.get("section"),
+                    "content_type": content_type,
+                    "ocr_confidence": ref.get("extraction_confidence"),
+                })
+                idx += 1
+    return chunks
+
+
+========== D:\VeriMind\backend\app\services\research.py ==========
+
+"""Small, deterministic research primitives shared by notebooks and the API."""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from typing import Iterable
+
+from app.services.verify import verify as unified_verify
+
+TOKEN = re.compile(r"[a-z0-9]+(?:[.,][0-9]+)?%?", re.I)
+
+
+def clean_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def chunk_text(text: str, size: int = 120, overlap: int = 20) -> list[str]:
+    if size < 1 or not 0 <= overlap < size:
+        raise ValueError("require size > overlap >= 0")
+    words = clean_text(text).split()
+    if not words:
+        return []
+    return [" ".join(words[i : i + size]) for i in range(0, len(words), size - overlap)]
+
+
+def bow_vector(text: str, vocabulary: list[str]) -> list[float]:
+    counts = Counter(t.lower() for t in TOKEN.findall(text))
+    return [float(counts[w]) for w in vocabulary]
+
+
+def cosine(a: Iterable[float], b: Iterable[float]) -> float:
+    a_list, b_list = list(a), list(b)
+    den = math.sqrt(sum(x * x for x in a_list) * sum(y * y for y in b_list))
+    return sum(x * y for x, y in zip(a_list, b_list)) / den if den else 0.0
+
+
+def retrieve(query: str, records: list[dict], k: int = 3, min_score: float = 0.25) -> list[dict]:
+    """Sparse Counter-based cosine similarity (O(N * avg_tokens) instead of dense O(N * V))."""
+    if not records:
+        return []
+    q_counts = Counter(t.lower() for t in TOKEN.findall(query))
+    q_norm = math.sqrt(sum(v * v for v in q_counts.values()))
+    if not q_norm:
+        return []
+
+    scored: list[tuple[float, dict]] = []
+    for r in records:
+        r_counts = Counter(t.lower() for t in TOKEN.findall(r.get("text", "")))
+        r_norm = math.sqrt(sum(v * v for v in r_counts.values()))
+        if not r_norm:
+            continue
+        dot = sum(val * r_counts[term] for term, val in q_counts.items() if term in r_counts)
+        score = dot / (q_norm * r_norm)
+        if score >= min_score:
+            scored.append((score, r))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [{**r, "relevance": round(score, 4)} for score, r in scored[:k]]
+
+
+def verify_claim(claim: str, evidence: list[dict]) -> dict:
+    """Delegates to the canonical unified verifier in app.services.verify."""
+    return unified_verify(claim, evidence)
+
+
+def profile_frame(frame):
+    return {
+        "rows": int(frame.shape[0]),
+        "columns": int(frame.shape[1]),
+        "missing": frame.isna().sum().astype(int).to_dict(),
+        "duplicates": int(frame.duplicated().sum()),
+        "describe": frame.describe(include="all").fillna("").to_dict(),
+    }
+
+
+========== D:\VeriMind\backend\app\services\research_catalog.py ==========
+
+"""Real catalog reader for research_metadata/papers.json, research_papers/, and notebooks/."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from app.core.config import REPO_ROOT
+
+
+def list_research_papers(
+    *,
+    category: str | None = None,
+    query: str | None = None,
+) -> dict[str, Any]:
+    meta_path = REPO_ROOT / "research_metadata" / "papers.json"
+    if not meta_path.is_file():
+        return {"paper_count": 0, "downloaded_count": 0, "categories": [], "papers": []}
+
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    all_papers: list[dict[str, Any]] = raw.get("papers", []) if isinstance(raw, dict) else []
+
+    categories: dict[str, int] = {}
+    enriched: list[dict[str, Any]] = []
+    downloaded_count = 0
+
+    cat_filter = (category or "").strip().lower()
+    q_filter = (query or "").strip().lower()
+
+    for p in all_papers:
+        cat = str(p.get("category") or "general")
+        categories[cat] = categories.get(cat, 0) + 1
+        rel_pdf = str(p.get("pdf_path") or "")
+        pdf_exists = False
+        if rel_pdf:
+            candidate = (REPO_ROOT / rel_pdf).resolve()
+            pdf_root = (REPO_ROOT / "research_papers").resolve()
+            pdf_exists = pdf_root in candidate.parents and candidate.is_file()
+        if pdf_exists:
+            downloaded_count += 1
+
+        if cat_filter and cat_filter != "all" and cat.lower() != cat_filter:
+            continue
+        if q_filter:
+            haystack = " ".join([
+                str(p.get("title", "")),
+                str(p.get("abstract", "")),
+                " ".join(p.get("authors") or []),
+                cat,
+                str(p.get("venue", "")),
+            ]).lower()
+            if q_filter not in haystack:
+                continue
+
+        enriched.append({
+            "id": p.get("id"),
+            "title": p.get("title"),
+            "authors": p.get("authors", []),
+            "year": p.get("year"),
+            "venue": p.get("venue"),
+            "doi": p.get("doi"),
+            "category": cat,
+            "abstract": p.get("abstract", ""),
+            "url": p.get("url"),
+            "pdf_available": pdf_exists,
+            "verimind_modules": p.get("verimind_modules", []),
+        })
+
+    return {
+        "paper_count": len(all_papers),
+        "downloaded_count": downloaded_count,
+        "filtered_count": len(enriched),
+        "categories": [{"name": k, "count": v} for k, v in sorted(categories.items())],
+        "papers": enriched,
+    }
+
+
+def resolve_paper_pdf(paper_id: str) -> Path | None:
+    meta_path = REPO_ROOT / "research_metadata" / "papers.json"
+    if not meta_path.is_file():
+        return None
+    raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    for p in raw.get("papers", []):
+        if p.get("id") == paper_id:
+            rel = str(p.get("pdf_path") or "")
+            if not rel:
+                return None
+            pdf_root = (REPO_ROOT / "research_papers").resolve()
+            candidate = (REPO_ROOT / rel).resolve()
+            if pdf_root in candidate.parents and candidate.is_file():
+                return candidate
+    return None
+
+
+def list_notebooks() -> list[dict[str, Any]]:
+    nb_dir = REPO_ROOT / "notebooks"
+    if not nb_dir.is_dir():
+        return []
+
+    results: list[dict[str, Any]] = []
+    for path in sorted(nb_dir.glob("*.ipynb")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        cells = data.get("cells", [])
+        title = path.stem.replace("_", " ").title()
+        for c in cells:
+            if c.get("cell_type") == "markdown":
+                src = "".join(c.get("source", [])) if isinstance(c.get("source"), list) else str(c.get("source", ""))
+                first = next((ln.strip() for ln in src.splitlines() if ln.strip()), "")
+                if first:
+                    title = first.lstrip("#").strip()
+                    break
+        code_cells = [c for c in cells if c.get("cell_type") == "code"]
+        md_cells = [c for c in cells if c.get("cell_type") == "markdown"]
+        outputs: list[str] = []
+        for c in code_cells:
+            for o in c.get("outputs", []):
+                if o.get("output_type") == "stream":
+                    txt = "".join(o.get("text", [])) if isinstance(o.get("text"), list) else str(o.get("text", ""))
+                    cleaned = " ".join(txt.split())
+                    if cleaned:
+                        outputs.append(cleaned[:220])
+        results.append({
+            "filename": path.name,
+            "title": title,
+            "cell_count": len(cells),
+            "code_cells": len(code_cells),
+            "markdown_cells": len(md_cells),
+            "executed_outputs": len(outputs),
+            "output_preview": outputs[:3],
+            "status": "executed_baseline" if outputs else "not_executed",
+            "note": "Baseline notebook with saved outputs; see notebook file for synthetic/fixture scope.",
+        })
+    return results
+
+
+========== D:\VeriMind\backend\app\services\vector_store.py ==========
+
+"""Modular Vector Database abstraction.
+
+Default provider: persistent local ChromaDB (`chroma`).
+Optional provider: Pinecone (`pinecone`), switchable via VECTOR_DB_PROVIDER and PINECONE_API_KEY
+without changing retrieval or RAG code.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+from app.core.config import get_settings
+from app.core.logging import logger
+
+
+@dataclass
+class VectorRecord:
+    id: str
+    text: str
+    metadata: dict[str, Any]
+    embedding: list[float] | None = None
+
+
+class VectorStore(ABC):
+    provider_name: str
+
+    @abstractmethod
+    def upsert(self, workspace_id: str, records: list[VectorRecord]) -> int:
+        """Insert or update chunk records scoped to a workspace."""
+
+    @abstractmethod
+    def query(
+        self,
+        workspace_id: str,
+        query_embedding: list[float] | None = None,
+        query_text: str | None = None,
+        top_k: int = 5,
+        where: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Query records scoped strictly to workspace_id."""
+
+    @abstractmethod
+    def delete_document(self, workspace_id: str, document_id: str) -> int:
+        """Remove all vectors belonging to a document inside a workspace."""
+
+    @abstractmethod
+    def count(self, workspace_id: str | None = None) -> int:
+        """Return total indexed chunks (optionally scoped to workspace_id)."""
+
+    @abstractmethod
+    def health(self) -> dict[str, Any]:
+        """Return live provider status without exposing credentials."""
+
+
+def _sanitize_metadata(meta: dict[str, Any]) -> dict[str, str | int | float | bool]:
+    clean: dict[str, str | int | float | bool] = {}
+    for k, v in meta.items():
+        if v is None:
+            continue
+        if isinstance(v, (str, int, float, bool)):
+            clean[k] = v
+        else:
+            clean[k] = str(v)
+    return clean
+
+
+class ChromaVectorStore(VectorStore):
+    provider_name = "chroma"
+
+    def __init__(self, persist_dir: Path, collection_name: str = "verimind_chunks") -> None:
+        self.persist_dir = persist_dir
+        self.collection_name = collection_name
+        self._client = None
+        self._collection = None
+
+    def _ensure_collection(self):
+        if self._collection is not None:
+            return self._collection
+        import chromadb
+        from chromadb.config import Settings as ChromaSettings
+
+        self.persist_dir.mkdir(parents=True, exist_ok=True)
+        self._client = chromadb.PersistentClient(
+            path=str(self.persist_dir),
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
+        self._collection = self._client.get_or_create_collection(
+            name=self.collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+        return self._collection
+
+    def upsert(self, workspace_id: str, records: list[VectorRecord]) -> int:
+        if not records:
+            return 0
+        col = self._ensure_collection()
+        ids = [r.id for r in records]
+        docs = [r.text for r in records]
+        metas = [_sanitize_metadata({**r.metadata, "workspace_id": workspace_id}) for r in records]
+        has_embs = all(r.embedding is not None for r in records)
+        if has_embs:
+            col.upsert(ids=ids, documents=docs, metadatas=metas, embeddings=[r.embedding for r in records])
+        else:
+            col.upsert(ids=ids, documents=docs, metadatas=metas)
+        return len(records)
+
+    def query(
+        self,
+        workspace_id: str,
+        query_embedding: list[float] | None = None,
+        query_text: str | None = None,
+        top_k: int = 5,
+        where: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        col = self._ensure_collection()
+        if col.count() == 0:
+            return []
+
+        clauses: list[dict[str, Any]] = [{"workspace_id": workspace_id}]
+        if where:
+            for k, v in where.items():
+                if v is not None:
+                    clauses.append({k: v})
+        filter_expr = clauses[0] if len(clauses) == 1 else {"$and": clauses}
+
+        kwargs: dict[str, Any] = {
+            "n_results": max(1, top_k),
+            "where": filter_expr,
+            "include": ["documents", "metadatas", "distances"],
+        }
+        if query_embedding is not None:
+            kwargs["query_embeddings"] = [query_embedding]
+        elif query_text:
+            kwargs["query_texts"] = [query_text]
+        else:
+            return []
+
+        res = col.query(**kwargs)
+        ids = res.get("ids", [[]])[0]
+        docs = res.get("documents", [[]])[0]
+        metas = res.get("metadatas", [[]])[0]
+        dists = res.get("distances", [[]])[0]
+        out: list[dict[str, Any]] = []
+        for idx, doc_text, meta, dist in zip(ids, docs, metas, dists):
+            # Chroma cosine space returns distance = 1 - cosine_similarity
+            score = max(0.0, min(1.0, 1.0 - float(dist)))
+            out.append({"id": idx, "text": doc_text, **(meta or {}), "relevance": round(score, 4)})
+        return out
+
+    def delete_document(self, workspace_id: str, document_id: str) -> int:
+        col = self._ensure_collection()
+        existing = col.get(where={"$and": [{"workspace_id": workspace_id}, {"document_id": document_id}]})
+        ids = existing.get("ids", [])
+        if ids:
+            col.delete(ids=ids)
+        return len(ids)
+
+    def count(self, workspace_id: str | None = None) -> int:
+        col = self._ensure_collection()
+        if workspace_id is None:
+            return int(col.count())
+        res = col.get(where={"workspace_id": workspace_id}, include=[])
+        return len(res.get("ids", []))
+
+    def health(self) -> dict[str, Any]:
+        try:
+            col = self._ensure_collection()
+            return {
+                "status": "ok",
+                "provider": self.provider_name,
+                "mode": "local_persistent",
+                "collection": self.collection_name,
+                "indexed_chunks": int(col.count()),
+            }
+        except Exception as exc:
+            return {
+                "status": "error",
+                "provider": self.provider_name,
+                "error": type(exc).__name__,
+            }
+
+
+class PineconeVectorStore(VectorStore):
+    """Optional Pinecone vector store adapter.
+
+    Requires `pinecone` package and PINECONE_API_KEY in backend `.env`.
+    Uses workspace_id as Pinecone namespace for strict tenant/workspace isolation.
+    """
+    provider_name = "pinecone"
+
+    def __init__(self, api_key: str, index_name: str, cloud: str = "aws", region: str = "us-east-1") -> None:
+        self._api_key = api_key
+        self.index_name = index_name
+        self.cloud = cloud
+        self.region = region
+        self._index = None
+
+    def _ensure_index(self):
+        if self._index is not None:
+            return self._index
+        if not self._api_key:
+            raise RuntimeError("Pinecone API key is not configured.")
+        try:
+            from pinecone import Pinecone
+        except ImportError as exc:
+            raise RuntimeError("Pinecone SDK is not installed. Run: pip install pinecone") from exc
+        pc = Pinecone(api_key=self._api_key)
+        self._index = pc.Index(self.index_name)
+        return self._index
+
+    def upsert(self, workspace_id: str, records: list[VectorRecord]) -> int:
+        if not records:
+            return 0
+        index = self._ensure_index()
+        vectors = []
+        for r in records:
+            if r.embedding is None:
+                raise ValueError("PineconeVectorStore requires precomputed embeddings.")
+            meta = _sanitize_metadata({**r.metadata, "workspace_id": workspace_id, "text": r.text[:32000]})
+            vectors.append({"id": r.id, "values": r.embedding, "metadata": meta})
+        index.upsert(vectors=vectors, namespace=workspace_id)
+        return len(vectors)
+
+    def query(
+        self,
+        workspace_id: str,
+        query_embedding: list[float] | None = None,
+        query_text: str | None = None,
+        top_k: int = 5,
+        where: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if query_embedding is None:
+            raise ValueError("PineconeVectorStore requires query_embedding.")
+        index = self._ensure_index()
+        flt = {k: {"$eq": v} for k, v in (where or {}).items() if v is not None} or None
+        res = index.query(
+            vector=query_embedding,
+            top_k=max(1, top_k),
+            namespace=workspace_id,
+            filter=flt,
+            include_metadata=True,
+        )
+        out: list[dict[str, Any]] = []
+        for match in getattr(res, "matches", []) or []:
+            meta = dict(getattr(match, "metadata", {}) or {})
+            text = meta.pop("text", "")
+            out.append({"id": match.id, "text": text, **meta, "relevance": round(float(match.score), 4)})
+        return out
+
+    def delete_document(self, workspace_id: str, document_id: str) -> int:
+        index = self._ensure_index()
+        index.delete(filter={"document_id": {"$eq": document_id}}, namespace=workspace_id)
+        return 0
+
+    def count(self, workspace_id: str | None = None) -> int:
+        index = self._ensure_index()
+        stats = index.describe_index_stats()
+        if workspace_id is None:
+            return int(stats.get("total_vector_count", 0))
+        ns = (stats.get("namespaces") or {}).get(workspace_id) or {}
+        return int(ns.get("vector_count", 0))
+
+    def health(self) -> dict[str, Any]:
+        if not self._api_key:
+            return {"status": "unconfigured", "provider": self.provider_name, "index": self.index_name}
+        try:
+            import importlib.util
+            if importlib.util.find_spec("pinecone") is None:
+                return {"status": "sdk_missing", "provider": self.provider_name, "index": self.index_name}
+            return {"status": "configured", "provider": self.provider_name, "index": self.index_name}
+        except Exception as exc:
+            return {"status": "error", "provider": self.provider_name, "error": type(exc).__name__}
+
+
+@lru_cache(maxsize=1)
+def get_vector_store() -> VectorStore:
+    settings = get_settings()
+    if settings.vector_db_provider.lower() == "pinecone" and settings.has_real_secret(settings.pinecone_api_key):
+        try:
+            import importlib.util
+            if importlib.util.find_spec("pinecone") is not None:
+                return PineconeVectorStore(
+                    api_key=settings.pinecone_api_key,
+                    index_name=settings.pinecone_index,
+                    cloud=settings.pinecone_cloud,
+                    region=settings.pinecone_region,
+                )
+            logger.warning("Pinecone selected but SDK not installed; falling back to local ChromaDB.")
+        except Exception as exc:
+            logger.warning("Pinecone initialization error (%s); falling back to local ChromaDB.", type(exc).__name__)
+    return ChromaVectorStore(persist_dir=settings.chroma_path)
+
+
+def reset_vector_store_cache() -> None:
+    get_vector_store.cache_clear()
+
+
+========== D:\VeriMind\backend\app\services\verify.py ==========
+
+"""Canonical, unified Evidence Verification & Cross-Source Conflict Detection service.
+
+Replaces the previously duplicated verification functions in `research.py` and `verify.py`.
+Fixes:
+- Removed dead `elif len(hits) > 1` / `else` branch.
+- Eliminated false CONFLICT DETECTED when a multi-number claim only partially appears in a passage.
+- Detects genuine cross-source numeric disagreements across distinct passages sharing claim context.
+- Reports diagnostic retrieval/match signals explicitly — never disguised as calibrated probabilities.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+WORD_RE = re.compile(r"[a-z0-9]+(?:[.,][0-9]+)?%?", re.I)
+NUM_RE = re.compile(r"\b\d+(?:[,.]\d+)?%?\b")
+NEGATION_RE = re.compile(r"\b(?:not|no|never|neither|nor|none|without|false|incorrect|decreased|fell|declined)\b", re.I)
+STOPWORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "of", "in", "on", "at", "to", "for", "from", "by", "with", "as",
+    "and", "or", "that", "this", "it", "its", "about", "into", "over",
+}
+
+
+def _content_terms(text: str) -> set[str]:
+    return {t.lower() for t in WORD_RE.findall(text) if t.lower() not in STOPWORDS}
+
+
+def _normalize_num(token: str) -> str:
+    return token.replace(",", "")
+
+
+def _extract_nums(text: str) -> set[str]:
+    return {_normalize_num(n) for n in NUM_RE.findall(text)}
+
+
+def _source_label(item: dict[str, Any]) -> str:
+    src = str(item.get("filename") or item.get("source") or "unknown")
+    parts = [src]
+    if item.get("page") is not None:
+        parts.append(f"p.{item['page']}")
+    if item.get("sheet"):
+        parts.append(str(item["sheet"]))
+    if item.get("row") is not None:
+        parts.append(f"row {item['row']}")
+    elif item.get("row_start") is not None:
+        parts.append(f"row {item['row_start']}")
+    return ", ".join(parts)
+
+
+def verify(claim: str, evidence: list[dict[str, Any]], *, min_overlap: float = 0.25) -> dict[str, Any]:
+    """Verify a claim against candidate evidence passages with transparent conflict reporting."""
+    claim_clean = (claim or "").strip()
+    if not claim_clean or not evidence:
+        return {
+            "claim": claim_clean,
+            "status": "NOT FOUND IN UPLOADED SOURCES",
+            "found": False,
+            "evidence": [],
+            "conflicts": [],
+            "facts": [],
+            "uncertainty": {
+                "level": "high",
+                "reason": "No matching source passages were provided or retrieved.",
+            },
+            "confidence_components": {
+                "lexical_match": 0.0,
+                "supporting_sources": 0,
+                "conflict_count": 0,
+                "note": "Diagnostic retrieval signals only — not calibrated factual probability.",
+            },
+            "method": "unified lexical-overlap, numeric-disagreement, and negation cue check",
+        }
+
+    claim_terms = _content_terms(claim_clean)
+    claim_nums = _extract_nums(claim_clean)
+    claim_non_num_terms = {t for t in claim_terms if not NUM_RE.fullmatch(t)}
+    claim_negated = bool(NEGATION_RE.search(claim_clean))
+
+    ranked: list[tuple[float, dict[str, Any], set[str], bool]] = []
+    for item in evidence:
+        text = str(item.get("text", ""))
+        item_terms = _content_terms(text)
+        # Score topical match using non-numeric terms when present so conflicting values
+        # about the SAME metric/entity still get retrieved side-by-side!
+        denom_terms = claim_non_num_terms if claim_non_num_terms else claim_terms
+        overlap = len(denom_terms & item_terms) / max(1, len(denom_terms))
+        if overlap < min_overlap:
+            continue
+        item_nums = _extract_nums(text)
+        item_negated = bool(NEGATION_RE.search(text))
+        enriched = {
+            **item,
+            "relevance": round(float(item.get("relevance", overlap)), 4),
+            "lexical_overlap": round(overlap, 4),
+            "source_label": _source_label(item),
+        }
+        ranked.append((overlap, enriched, item_nums, item_negated))
+
+    ranked.sort(key=lambda x: x[0], reverse=True)
+    if not ranked:
+        return {
+            "claim": claim_clean,
+            "status": "NOT FOUND IN UPLOADED SOURCES",
+            "found": False,
+            "evidence": [],
+            "conflicts": [],
+            "facts": [],
+            "uncertainty": {
+                "level": "high",
+                "reason": "No uploaded passages met the minimum relevance threshold.",
+            },
+            "confidence_components": {
+                "lexical_match": 0.0,
+                "supporting_sources": 0,
+                "conflict_count": 0,
+                "note": "Diagnostic retrieval signals only — not calibrated factual probability.",
+            },
+            "method": "unified lexical-overlap, numeric-disagreement, and negation cue check",
+        }
+
+    found_items = [r[1] for r in ranked]
+    conflicts: list[dict[str, Any]] = []
+    supporting_sources: set[str] = set()
+    matched_nums_across_evidence: set[str] = set()
+
+    for overlap, item, item_nums, item_negated in ranked:
+        if overlap >= 0.5:
+            if claim_nums and item_nums:
+                if claim_nums.intersection(item_nums):
+                    matched_nums_across_evidence.update(claim_nums & item_nums)
+                # Genuine numeric conflict: passage discusses the same subject with a DIFFERENT number
+                extra_nums = item_nums - claim_nums
+                missing_nums = claim_nums - item_nums
+                if extra_nums and missing_nums and len(item_nums) == len(claim_nums):
+                    conflicts.append({
+                        "type": "numeric_mismatch",
+                        "claim_values": sorted(claim_nums),
+                        "source_values": sorted(item_nums),
+                        "source": item["source_label"],
+                        "excerpt": str(item.get("text", ""))[:300],
+                    })
+                elif extra_nums and not claim_nums.issubset(item_nums) and len(claim_non_num_terms) >= 2 and overlap >= 0.65:
+                    conflicts.append({
+                        "type": "numeric_mismatch",
+                        "claim_values": sorted(claim_nums),
+                        "source_values": sorted(item_nums),
+                        "source": item["source_label"],
+                        "excerpt": str(item.get("text", ""))[:300],
+                    })
+            if item_negated != claim_negated and overlap >= 0.6:
+                conflicts.append({
+                    "type": "polarity_difference",
+                    "claim_negated": claim_negated,
+                    "source_negated": item_negated,
+                    "source": item["source_label"],
+                    "excerpt": str(item.get("text", ""))[:300],
+                })
+            supporting_sources.add(str(item.get("filename") or item.get("source") or "unknown"))
+
+    # Also detect cross-source numeric disagreement among top high-overlap passages
+    if len(ranked) >= 2:
+        high_overlap = [r for r in ranked if r[0] >= 0.65 and r[2]]
+        distinct_num_sets = {tuple(sorted(r[2])): r[1] for r in high_overlap}
+        if len(distinct_num_sets) >= 2:
+            already = {c.get("type") for c in conflicts}
+            if "cross_source_conflict" not in already:
+                conflicts.append({
+                    "type": "cross_source_conflict",
+                    "values": [list(k) for k in distinct_num_sets.keys()],
+                    "sources": [v["source_label"] for v in distinct_num_sets.values()],
+                })
+
+    if conflicts:
+        status = "CONFLICT DETECTED"
+        uncertainty_level = "high"
+        uncertainty_reason = "Retrieved passages contain conflicting numeric values or polarity cues; review both sources."
+    elif claim_nums and not claim_nums.issubset(matched_nums_across_evidence):
+        status = "NEEDS REVIEW"
+        uncertainty_level = "medium"
+        uncertainty_reason = "Passage topic matches, but not all numeric tokens in the claim appear in retrieved evidence."
+    elif len(supporting_sources) >= 2 and ranked[0][0] >= 0.7:
+        status = "CORROBORATED CANDIDATE"
+        uncertainty_level = "low"
+        uncertainty_reason = "Multiple sources align lexically and numerically; heuristic check still requires human review."
+    else:
+        status = "PARTIALLY VERIFIED"
+        uncertainty_level = "medium"
+        uncertainty_reason = "Candidate passage found; heuristic lexical/numeric check is not a formal entailment proof."
+
+    facts = [
+        {"text": item.get("text", ""), "source": item["source_label"], "overlap": item["lexical_overlap"]}
+        for item in found_items[:5]
+    ]
+
+    return {
+        "claim": claim_clean,
+        "status": status,
+        "found": True,
+        "evidence": found_items,
+        "facts": facts,
+        "conflicts": conflicts,
+        "uncertainty": {"level": uncertainty_level, "reason": uncertainty_reason},
+        "confidence_components": {
+            "lexical_match": round(ranked[0][0], 3),
+            "supporting_sources": len(supporting_sources),
+            "retrieved_count": len(found_items),
+            "conflict_count": len(conflicts),
+            "note": "Diagnostic retrieval signals only — not calibrated factual probability.",
+        },
+        "method": "unified lexical-overlap, numeric-disagreement, and negation cue check",
+    }
+
+
+========== D:\VeriMind\backend\app\services\vision.py ==========
+
+"""OCR adapter using optional Tesseract executable; returns region references."""
+from pathlib import Path
+
+def ocr_image(path: Path, filename: str):
+    try: import pytesseract
+    except ImportError as exc: raise RuntimeError('OCR requires optional pytesseract and the Tesseract executable') from exc
+    from PIL import Image
+    data = pytesseract.image_to_data(Image.open(path), output_type=pytesseract.Output.DICT)
+    refs=[]; words=[]
+    for i, raw in enumerate(data['text']):
+        word=raw.strip()
+        if not word: continue
+        conf=float(data['conf'][i]); box={k:int(data[k][i]) for k in ('left','top','width','height')}
+        refs.append({'source':filename,'region':box,'text':word,'extraction_confidence':max(0,conf)/100})
+        words.append(word)
+    return ' '.join(words), refs
+
+
+========== D:\VeriMind\backend\app\services\__init__.py ==========
+
+
+
+========== D:\VeriMind\backend\tests\conftest.py ==========
+
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+========== D:\VeriMind\backend\tests\test_api.py ==========
+
+from pathlib import Path
+from fastapi.testclient import TestClient
+
+from app.core import config, database
+from app.main import app
+
+
+def _reset_app(tmp_path: Path, monkeypatch):
+    db_file = tmp_path / "api_test.db"
+    database.reconfigure_database(f"sqlite:///{db_file.as_posix()}")
+    database.init_db()
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    config.get_settings.cache_clear()
+    import app.main as main_mod
+    main_mod.settings = config.get_settings()
+    return TestClient(app)
+
+
+def test_workspace_upload_ask_and_profile(tmp_path: Path, monkeypatch):
+    client = _reset_app(tmp_path, monkeypatch)
+    ws = client.post('/api/workspaces', json={'name': 'Research'})
+    assert ws.status_code == 201
+    wid = ws.json()['id']
+    up = client.post(
+        f'/api/workspaces/{wid}/documents',
+        files={'file': ('sample.csv', b'month,revenue\nJan,120\nFeb,140\n', 'text/csv')},
+    )
+    assert up.status_code == 200 and up.json()['evidence_count'] == 2
+    assert client.post(f'/api/workspaces/{wid}/ask', json={'question': 'revenue Jan'}).json()['evidence']
+    assert client.post(f'/api/workspaces/{wid}/verify', json={'claim': 'revenue Jan 120'}).json()['evidence']
+    assert client.get(f"/api/workspaces/{wid}/profile/{up.json()['document_id']}").json()['rows'] == 2
+    config.get_settings.cache_clear()
+
+
+def test_upload_validation_and_isolation(tmp_path: Path, monkeypatch):
+    client = _reset_app(tmp_path, monkeypatch)
+    ws = client.post('/api/workspaces', json={'name': 'private'}).json()['id']
+    assert client.get('/api/workspaces/missing/documents').status_code == 404
+    assert client.post(f'/api/workspaces/{ws}/documents', files={'file': ('bad.exe', b'x')}).status_code == 415
+    ask_res = client.post(f'/api/workspaces/{ws}/ask', json={'question': 'anything'}).json()
+    assert ask_res['evidence'] == []
+    assert ask_res['answer'] == 'Not Found in Uploaded Sources.'
+    config.get_settings.cache_clear()
+
+
+def test_optional_model_errors_are_explicit(monkeypatch):
+    import app.main as main
+    client = TestClient(app)
+    monkeypatch.setattr(main, 'sentiment', lambda texts: (_ for _ in ()).throw(RuntimeError('model missing')))
+    assert client.post('/api/sentiment', json={'texts': ['hello']}).status_code == 503
+
+
+========== D:\VeriMind\backend\tests\test_stage3.py ==========
+
+"""Automated tests covering Stage 3 persistence, security, verification, LLM router, and ChromaDB."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.core import config, database
+from app.services.llm_provider import generate_grounded_answer, get_provider_status
+from app.services.vector_store import ChromaVectorStore, PineconeVectorStore, VectorRecord
+from app.services.verify import verify
+
+
+def _fresh_client(tmp_path: Path):
+    db_file = tmp_path / "test_verimind.db"
+    database.reconfigure_database(f"sqlite:///{db_file.as_posix()}")
+    database.init_db()
+    import app.main as main_mod
+    return TestClient(main_mod.app), db_file
+
+
+def test_sqlite_persistence_and_no_path_leak(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    config.get_settings.cache_clear()
+    import app.main as main_mod
+    main_mod.settings = config.get_settings()
+
+    client, db_file = _fresh_client(tmp_path)
+    ws = client.post("/api/workspaces", json={"name": "Persistent Lab", "description": "FYP"})
+    assert ws.status_code == 201
+    wid = ws.json()["id"]
+
+    up = client.post(
+        f"/api/workspaces/{wid}/documents",
+        files={"file": ("sales.csv", b"month,revenue\nJanuary,1200\nFebruary,1350\n", "text/csv")},
+    )
+    assert up.status_code == 200
+    did = up.json()["document_id"]
+
+    # Ensure workspace listing & doc listing NEVER leak server storage_path or raw full text
+    ws_list = client.get("/api/workspaces").json()
+    assert ws_list[0]["document_count"] == 1
+    assert "documents" not in ws_list[0]
+    assert "storage_path" not in str(ws_list)
+
+    doc_list = client.get(f"/api/workspaces/{wid}/documents").json()
+    assert len(doc_list) == 1
+    assert "storage_path" not in doc_list[0]
+    assert "path" not in doc_list[0]
+
+    # Simulate restart by creating a new TestClient bound to same SQLite file
+    client2 = TestClient(main_mod.app)
+    assert any(w["id"] == wid for w in client2.get("/api/workspaces").json())
+    assert len(client2.get(f"/api/workspaces/{wid}/documents").json()) == 1
+    assert client2.get(f"/api/workspaces/{wid}/profile/{did}").json()["rows"] == 2
+    assert db_file.exists()
+
+    # Delete document cleanly
+    assert client2.delete(f"/api/workspaces/{wid}/documents/{did}").status_code == 200
+    assert client2.get(f"/api/workspaces/{wid}/documents").json() == []
+
+    # Check live system status exposes NO secrets
+    status = client2.get("/api/system/status").json()
+    assert status["database"]["status"] == "ok"
+    assert "api_key" not in str(status).lower()
+
+    config.get_settings.cache_clear()
+
+
+def test_upload_magic_byte_rejection(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    config.get_settings.cache_clear()
+    import app.main as main_mod
+    main_mod.settings = config.get_settings()
+
+    client, _ = _fresh_client(tmp_path)
+    wid = client.post("/api/workspaces", json={"name": "Security"}).json()["id"]
+
+    # Fake PDF with invalid magic bytes must be rejected
+    bad_pdf = client.post(
+        f"/api/workspaces/{wid}/documents",
+        files={"file": ("fake.pdf", b"NOT_A_REAL_PDF", "application/pdf")},
+    )
+    assert bad_pdf.status_code == 415
+
+    # Empty file rejected
+    empty_txt = client.post(
+        f"/api/workspaces/{wid}/documents",
+        files={"file": ("empty.txt", b"", "text/plain")},
+    )
+    assert empty_txt.status_code == 415
+
+    # Binary bytes disguised as .txt rejected
+    bin_txt = client.post(
+        f"/api/workspaces/{wid}/documents",
+        files={"file": ("sneaky.txt", b"hello\x00world", "text/plain")},
+    )
+    assert bin_txt.status_code == 415
+    config.get_settings.cache_clear()
+
+
+def test_unified_verifier_conflict_and_multi_number():
+    # Genuine cross-source conflict
+    res_conflict = verify(
+        "January revenue was 1200 dollars",
+        [
+            {"source": "report.pdf", "page": 2, "text": "January revenue was 1200 dollars."},
+            {"source": "ledger.csv", "row": 3, "text": "January revenue was 1250 dollars."},
+        ],
+    )
+    assert res_conflict["status"] == "CONFLICT DETECTED"
+    assert len(res_conflict["conflicts"]) >= 1
+
+    # Partial multi-number mention should NOT trigger false CONFLICT DETECTED
+    res_partial = verify(
+        "Revenue was 120 in Jan and 140 in Feb",
+        [{"source": "memo.txt", "paragraph": 1, "text": "Revenue was 120 in Jan."}],
+    )
+    assert res_partial["status"] == "NEEDS REVIEW"
+
+    # Corroborated across two sources
+    res_corr = verify(
+        "January revenue was 1200 dollars",
+        [
+            {"source": "report.pdf", "page": 2, "text": "January revenue was 1200 dollars."},
+            {"source": "ledger.csv", "row": 3, "text": "January revenue was 1200 dollars."},
+        ],
+    )
+    assert res_corr["status"] == "CORROBORATED CANDIDATE"
+
+
+def test_llm_provider_priority_and_fallback(monkeypatch):
+    import app.services.llm_provider as lp
+
+    calls: list[str] = []
+
+    def fail_groq(prompt, sys, max_t):
+        calls.append("groq")
+        raise RuntimeError("rate limit")
+
+    def ok_gemini(prompt, sys, max_t):
+        calls.append("gemini")
+        return "Grounded Gemini answer [Source: doc.pdf, p.1]", "gemini-2.0-flash"
+
+    monkeypatch.setattr(lp, "_call_groq", fail_groq)
+    monkeypatch.setattr(lp, "_call_gemini", ok_gemini)
+    # Force flags so test is independent of local .env
+    orig = lp.get_settings
+    class FakeSettings:
+        groq_model = "llama-3.3-70b-versatile"
+        gemini_model = "gemini-2.0-flash"
+        openai_model = "gpt-4o-mini"
+        def provider_flags(self):
+            return {"groq_configured": True, "gemini_configured": True, "openai_configured": True}
+    monkeypatch.setattr(lp, "get_settings", lambda: FakeSettings())
+
+    res = generate_grounded_answer("Q?", "extractive text")
+    assert calls == ["groq", "gemini"]
+    assert res.provider == "gemini"
+    assert res.fallback_used is True
+    assert len(res.errors) == 1
+
+    # Extractive fallback when allow_remote=False
+    ext = generate_grounded_answer("Q?", "extractive text", allow_remote=False)
+    assert ext.provider == "extractive"
+    assert ext.text == "extractive text"
+
+    status = get_provider_status()
+    assert [p["name"] for p in status["priority_order"]] == ["groq", "gemini", "openai", "extractive"]
+    monkeypatch.setattr(lp, "get_settings", orig)
+
+
+def test_chroma_vector_store_and_pinecone_adapter_offline(tmp_path: Path):
+    store = ChromaVectorStore(persist_dir=tmp_path / "chroma", collection_name="test_col")
+    assert store.health()["status"] == "ok"
+
+    # Provide explicit dummy unit vectors so test stays 100% offline with zero model downloads
+    records = [
+        VectorRecord(id="c1", text="January revenue was 1200", metadata={"document_id": "d1", "page": 1}, embedding=[1.0, 0.0, 0.0]),
+        VectorRecord(id="c2", text="February cost was 800", metadata={"document_id": "d1", "page": 2}, embedding=[0.0, 1.0, 0.0]),
+    ]
+    assert store.upsert("ws-a", records) == 2
+    assert store.count("ws-a") == 2
+    assert store.count("ws-b") == 0
+
+    # Strict workspace isolation
+    hits_a = store.query("ws-a", query_embedding=[0.99, 0.01, 0.0], top_k=1)
+    assert len(hits_a) == 1 and hits_a[0]["id"] == "c1"
+    hits_b = store.query("ws-b", query_embedding=[0.99, 0.01, 0.0], top_k=1)
+    assert hits_b == []
+
+    # Delete document cleanly
+    assert store.delete_document("ws-a", "d1") == 2
+    assert store.count("ws-a") == 0
+
+    # Pinecone adapter reports unconfigured cleanly without crashing
+    pc = PineconeVectorStore(api_key="", index_name="verimind")
+    assert pc.health()["status"] == "unconfigured"
+
+
+========== D:\VeriMind\backend\tests\test_verify.py ==========
+
+from app.services.verify import verify
+def test_missing(): assert verify("Mars is blue",[])["status"]=="NOT FOUND IN UPLOADED SOURCES"
+def test_found(): assert verify("Revenue was 20",[{"text":"Revenue: 20"}])["status"]!="NOT FOUND IN UPLOADED SOURCES"
+
+
+========== D:\VeriMind\backend\tests\test_workbench.py ==========
+
+"""Tests for VeriMind Research Intelligence Workbench backend endpoints."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from app.core import config, database
+
+
+def _client(tmp_path: Path, monkeypatch):
+    db_file = tmp_path / "wb_test.db"
+    database.reconfigure_database(f"sqlite:///{db_file.as_posix()}")
+    database.init_db()
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("DERIVED_DIR", str(tmp_path / "derived"))
+    config.get_settings.cache_clear()
+    import app.main as main_mod
+    main_mod.settings = config.get_settings()
+    return TestClient(main_mod.app)
+
+
+def test_data_lab_preview_clean_export_and_ml(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    ws = client.post("/api/workspaces", json={"name": "Data Workbench"})
+    assert ws.status_code == 201
+    wid = ws.json()["id"]
+
+    csv_bytes = (
+        "age,income,segment\n"
+        "25,40000,low\n"
+        "25,40000,low\n"
+        "32,,mid\n"
+        "40,80000,high\n"
+        "45,92000,high\n"
+        "28,45000,low\n"
+        "35,62000,mid\n"
+        "50,110000,high\n"
+        "31,51000,mid\n"
+        "42,85000,high\n"
+    ).encode("utf-8")
+    up = client.post(
+        f"/api/workspaces/{wid}/documents",
+        files={"file": ("customers.csv", csv_bytes, "text/csv")},
+    )
+    assert up.status_code == 200
+    did = up.json()["document_id"]
+
+    prev = client.get(f"/api/workspaces/{wid}/datasets/{did}/preview")
+    assert prev.status_code == 200
+    pdata = prev.json()
+    assert pdata["rows"] == 10
+    assert pdata["duplicates"] == 1
+    assert pdata["total_missing"] == 1
+    assert 0 <= pdata["quality_score"] <= 100
+
+    # Clean duplicates
+    c1 = client.post(
+        f"/api/workspaces/{wid}/datasets/{did}/clean",
+        json={"operation": "drop_duplicates", "params": {}},
+    )
+    assert c1.status_code == 200
+    assert c1.json()["version"]["version_num"] == 1
+    assert c1.json()["preview"]["rows"] == 9
+
+    # Fill missing median
+    c2 = client.post(
+        f"/api/workspaces/{wid}/datasets/{did}/clean",
+        json={"operation": "fill_missing", "params": {"strategy": "median", "columns": ["income"]}},
+    )
+    assert c2.status_code == 200
+    assert c2.json()["preview"]["total_missing"] == 0
+
+    hist = client.get(f"/api/workspaces/{wid}/datasets/{did}/history")
+    assert hist.status_code == 200
+    assert len(hist.json()["versions"]) == 2
+    assert len(hist.json()["steps"]) == 2
+
+    exp = client.get(f"/api/workspaces/{wid}/datasets/{did}/export")
+    assert exp.status_code == 200
+    assert "text/csv" in exp.headers["content-type"]
+
+    # Train real scikit-learn classification pipeline
+    ml = client.post(
+        f"/api/workspaces/{wid}/datasets/{did}/train",
+        json={
+            "task_type": "classification",
+            "algorithm": "logistic_regression",
+            "target_col": "segment",
+            "feature_cols": ["age", "income"],
+            "test_size": 0.3,
+        },
+    )
+    assert ml.status_code == 200
+    assert "accuracy" in ml.json()["metrics"]
+
+    # Train clustering pipeline
+    cl = client.post(
+        f"/api/workspaces/{wid}/datasets/{did}/train",
+        json={
+            "task_type": "clustering",
+            "algorithm": "kmeans",
+            "feature_cols": ["age", "income"],
+            "n_clusters": 2,
+        },
+    )
+    assert cl.status_code == 200
+    assert len(cl.json()["metrics"]["points_2d"]) == 9
+
+    runs = client.get(f"/api/workspaces/{wid}/datasets/{did}/ml-runs")
+    assert runs.status_code == 200
+    assert len(runs.json()) == 2
+
+    # File streaming endpoint works safely
+    fres = client.get(f"/api/workspaces/{wid}/documents/{did}/file")
+    assert fres.status_code == 200
+
+    # Report summary reflects real persisted counts
+    rep = client.get(f"/api/workspaces/{wid}/reports/summary")
+    assert rep.status_code == 200
+    assert rep.json()["totals"]["documents"] == 1
+    assert rep.json()["totals"]["cleaning_steps"] == 2
+    assert rep.json()["totals"]["ml_runs"] == 2
+
+    config.get_settings.cache_clear()
+
+
+def test_nlp_heuristics_and_research_catalog(tmp_path: Path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+
+    kw = client.post(
+        "/api/nlp/keywords",
+        json={"text": "VeriMind verifies evidence citations across multiple research documents and verifies claims.", "top_k": 5},
+    )
+    assert kw.status_code == 200
+    assert kw.json()["method"] == "statistical_frequency"
+    assert len(kw.json()["keywords"]) > 0
+
+    ner = client.post(
+        "/api/nlp/regex-ner",
+        json={"claim": "Malik Tanveer reported 12.5% growth at $1,200 on 2026-12-01."},
+    )
+    assert ner.status_code == 200
+    assert ner.json()["method"] == "regex_heuristic"
+    labels = {e["label"] for e in ner.json()["entities"]}
+    assert "PERCENT" in labels and "DATE" in labels
+
+    papers = client.get("/api/research/papers")
+    assert papers.status_code == 200
+    assert papers.json()["paper_count"] >= 30
+
+    nbs = client.get("/api/notebooks")
+    assert nbs.status_code == 200
+    assert len(nbs.json()["notebooks"]) == 12
+
+    config.get_settings.cache_clear()
+
+
+========== D:\VeriMind\backend\requirements.txt ==========
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
+pydantic-settings>=2.4
+python-dotenv>=1.0
+SQLAlchemy>=2.0
+chromadb>=0.5
+PyMuPDF>=1.24
+python-docx>=1.1
+pandas>=2.2
+openpyxl>=3.1
+xlrd>=2.0
+numpy>=1.26
+scikit-learn>=1.5
+plotly>=5.22
+Pillow>=10.0
+httpx>=0.27
+pytest>=8.2
+nbformat>=5.10
+nbclient>=0.10
+ipykernel>=6.29
+
+
+========== D:\VeriMind\backend\requirements-optional-models.txt ==========
+
+# Install only the model capabilities you plan to use; first inference downloads weights.
+sentence-transformers>=3.0
+transformers>=4.44
+spacy>=3.7
+pytesseract>=0.3.13

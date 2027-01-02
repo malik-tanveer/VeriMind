@@ -1,0 +1,180 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #f7f4ee;
+  --bg-surface: #fffdfa;
+  --bg-rail: #efeae0;
+  --bg-subtle: #f2ede3;
+  --border-hairline: #dfd8cc;
+  --border-strong: #c9c0b0;
+  --ink-primary: #1b1c1e;
+  --ink-secondary: #4e5054;
+  --ink-muted: #77736b;
+  --accent: #24635f;
+  --accent-hover: #1b4d4a;
+  --accent-soft: #e3efee;
+  --accent-border: #b6d2cf;
+  --ok-text: #1f5c58;
+  --ok-bg: #e3efee;
+  --ok-border: #b6d2cf;
+  --warn-text: #8c5712;
+  --warn-bg: #f9efd9;
+  --warn-border: #e5cb96;
+  --danger-text: #9c342b;
+  --danger-bg: #f8e7e5;
+  --danger-border: #e4b9b4;
+  --neutral-text: #545962;
+  --neutral-bg: #eceae4;
+  --neutral-border: #d5d0c6;
+  --shadow-card: 0 1px 2px rgba(27, 28, 30, 0.04), 0 8px 24px -18px rgba(27, 28, 30, 0.14);
+}
+
+.dark {
+  --bg-canvas: #141517;
+  --bg-surface: #1c1e21;
+  --bg-rail: #17191c;
+  --bg-subtle: #222529;
+  --border-hairline: #2d3138;
+  --border-strong: #404650;
+  --ink-primary: #f2ede4;
+  --ink-secondary: #c0bbb2;
+  --ink-muted: #8b867d;
+  --accent: #5ba49e;
+  --accent-hover: #70b8b2;
+  --accent-soft: rgba(91, 164, 158, 0.14);
+  --accent-border: rgba(91, 164, 158, 0.35);
+  --ok-text: #7fc7c1;
+  --ok-bg: rgba(91, 164, 158, 0.14);
+  --ok-border: rgba(91, 164, 158, 0.34);
+  --warn-text: #e3b96c;
+  --warn-bg: rgba(217, 158, 56, 0.14);
+  --warn-border: rgba(217, 158, 56, 0.32);
+  --danger-text: #e5938a;
+  --danger-bg: rgba(196, 80, 69, 0.15);
+  --danger-border: rgba(196, 80, 69, 0.34);
+  --neutral-text: #b0b4bc;
+  --neutral-bg: rgba(255, 255, 255, 0.06);
+  --neutral-border: #363b43;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 28px -18px rgba(0, 0, 0, 0.6);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  * {
+    border-color: var(--border-hairline);
+  }
+}
+
+.font-editorial {
+  font-family: "Newsreader", Georgia, Cambria, serif;
+}
+
+.font-mono-tech {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.wb-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-card);
+}
+
+.wb-subtle {
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.wb-rail {
+  background-color: var(--bg-rail);
+  border-color: var(--border-hairline);
+}
+
+.wb-input {
+  background-color: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 0.5rem;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.wb-input::placeholder {
+  color: var(--ink-muted);
+}
+
+.wb-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.wb-btn-primary {
+  background-color: var(--accent);
+  color: #fffdfa;
+  border: 1px solid transparent;
+  transition: background-color 150ms ease, opacity 150ms ease, transform 120ms ease;
+}
+
+.wb-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.wb-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.wb-btn-secondary {
+  background-color: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.wb-btn-secondary:hover:not(:disabled) {
+  background-color: var(--bg-subtle);
+  border-color: var(--ink-muted);
+}
+
+.wb-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Refined editorial scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-muted);
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: #fff !important;
+    color: #000 !important;
+  }
+}
